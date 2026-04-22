@@ -1,0 +1,179 @@
+---
+title: "Installing MCP Tester in your project"
+description: "Prerequisites, npm and git installation, TypeScript compiler settings, and Jest ESM configuration required to use MCP Tester in your test suite."
+---
+
+MCP Tester is published to npm as `@slbdn/mcp-tester`. This page covers everything you need to get it installed and working: Node.js and npm version requirements, the install command, TypeScript compiler settings, and the Jest configuration needed for ES modules.
+
+## Prerequisites
+
+Before installing, confirm your environment meets the minimum versions:
+
+| Requirement | Minimum version | Notes |
+| --- | --- | --- |
+| Node.js | 18.17.0 | ESM support is fully stable from 18.17.0 onward. |
+| npm | 9.x | Required to resolve the `exports` field in `package.json`. |
+| TypeScript | 5.3.0 | Required for ES2022 module output. |
+
+Check your installed versions:
+
+```bash
+node --version   # should print v18.17.0 or later
+npm --version    # should print 9.x or later
+npx tsc --version  # should print Version 5.3.0 or later
+```
+
+<Warning>
+  Node.js versions below 18 are not supported. If you are on an older version, upgrade using `nvm install 20` (recommended) or download Node.js 20 from [nodejs.org](https://nodejs.org).
+</Warning>
+
+## Install from npm
+
+Add MCP Tester as a dev dependency. It is only needed at test time, so `--save-dev` is correct.
+
+```bash
+npm install @slbdn/mcp-tester --save-dev
+```
+
+This installs `@slbdn/mcp-tester` and its single production dependency, `@modelcontextprotocol/sdk`.
+
+## Install from source
+
+To work with the development version or contribute to the library, clone the repository directly:
+
+```bash
+git clone https://github.com/islobodan/mcp-tester.git
+cd mcp-tester
+npm install
+npm run build
+```
+
+The compiled output is written to `dist/`. When working from source, import from the `dist/` path or run your tests with `ts-jest` pointing at the `src/` directory.
+
+## TypeScript configuration
+
+MCP Tester targets ES2022 and ships as an ES module. Your project's `tsconfig.json` must match that target and module system, or the compiler will reject the library's output.
+
+The required settings are:
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "node",
+    "lib": ["ES2022"],
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true
+  }
+}
+```
+
+<Note>
+  `"moduleResolution": "node"` is required even when targeting ES2022. The bundled SDK uses Node.js resolution conventions for its sub-path exports.
+</Note>
+
+### Import extension requirement
+
+Because this is an ES module package, all TypeScript imports within your test files must use `.js` extensions, even when the source files are `.ts`. This matches how the Node.js ESM loader resolves files at runtime:
+
+```typescript
+// Correct — use .js extension in ESM projects
+import { MCPClient } from '@slbdn/mcp-tester';
+
+// Correct — use .js extension for local relative imports too
+import { myHelper } from './helpers.js';
+```
+
+When importing from `@slbdn/mcp-tester` itself you do not need an explicit extension because the package's `exports` field handles resolution. The `.js` extension requirement applies to your own local relative imports.
+
+## Jest configuration
+
+MCP Tester's tests use `ts-jest` with its ESM preset. Configure Jest with the following `jest.config.js` to handle TypeScript ES modules correctly:
+
+```javascript
+export default {
+  preset: 'ts-jest/presets/default-esm',
+  testEnvironment: 'node',
+  extensionsToTreatAsEsm: ['.ts'],
+  moduleNameMapper: {
+    '^(\\.{1,2}/.*)\\.js$': '$1',
+  },
+  transform: {
+    '^.+\\.tsx?$': [
+      'ts-jest',
+      {
+        useESM: true,
+        tsconfig: {
+          esModuleInterop: true,
+          allowSyntheticDefaultImports: true,
+        },
+      },
+    ],
+  },
+  testMatch: ['**/__tests__/**/*.test.ts'],
+  testTimeout: 30000,
+};
+```
+
+The `moduleNameMapper` entry is the critical piece: it strips `.js` extensions from relative imports so `ts-jest` can resolve the TypeScript source files correctly.
+
+<Warning>
+  Do not use `maxWorkers` greater than 1 when testing MCP servers. Parallel workers that each spawn a server process can cause `SIGSEGV` crashes due to resource contention. Set `maxWorkers: 1` in your Jest config.
+</Warning>
+
+Install `ts-jest` if you have not already:
+
+```bash
+npm install ts-jest --save-dev
+```
+
+## Verify the installation
+
+Create a file at `src/__tests__/smoke.test.ts` with the following content:
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+import { describe, it, expect } from '@jest/globals';
+
+describe('MCP Tester installation', () => {
+  it('exports MCPClient', () => {
+    expect(MCPClient).toBeDefined();
+  });
+
+  it('instantiates MCPClient with default options', () => {
+    const client = new MCPClient();
+    expect(client.isConnected()).toBe(false);
+  });
+});
+```
+
+Run the test:
+
+```bash
+npx jest src/__tests__/smoke.test.ts
+```
+
+You should see:
+
+```
+PASS src/__tests__/smoke.test.ts
+  MCP Tester installation
+    ✓ exports MCPClient
+    ✓ instantiates MCPClient with default options
+```
+
+If both tests pass, MCP Tester is installed and configured correctly.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Connect to your MCP server and write your first passing test.
+  </Card>
+  <Card title="Writing tests" icon="flask" href="/guides/writing-tests">
+    Patterns for testing tools, resources, prompts, and error conditions.
+  </Card>
+</CardGroup>

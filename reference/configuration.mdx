@@ -1,0 +1,211 @@
+---
+title: "MCPClient configuration options reference"
+description: "Complete reference for MCPClientOptions, MCPServerConfig, and ToolCallOptions — every field, its type, default value, and when to change it."
+keywords: ["mcp tester", "configuration", "mcpclientoptions", "mcpserverconfig", "toolcalloptions", "timeout", "retries", "loglevel"]
+---
+
+`MCPClient` is configured through three distinct option objects: `MCPClientOptions` controls the client's identity and behaviour across its entire lifetime, `MCPServerConfig` describes the server process to start, and `ToolCallOptions` lets you override global settings on individual tool calls. All fields are optional unless noted otherwise. This page lists every field with its type, default, and an explanation of when to change it.
+
+## MCPClientOptions
+
+Pass these options to the `MCPClient` constructor. Any field you omit takes the default shown below.
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+
+const client = new MCPClient({
+  name: 'my-test-client',
+  version: '1.0.0',
+  timeout: 30000,
+  logLevel: 'info',
+  enableProtocolLogging: false,
+  retries: 0,
+  retryDelay: 1000,
+  startupDelay: 500,
+});
+```
+
+<ParamField path="name" type="string" default="'mcp-test-client'">
+  Human-readable identifier sent to the server during the MCP handshake. Appears in server logs and is useful for distinguishing multiple clients in the same test run. Does not affect protocol behaviour.
+</ParamField>
+
+<ParamField path="version" type="string" default="'1.0.0'">
+  Client version string sent during the MCP handshake alongside `name`. Use this to match your application's own version when running integration tests.
+</ParamField>
+
+<ParamField path="timeout" type="number" default="30000">
+  Default request timeout in milliseconds applied to every tool call, resource read, prompt retrieval, and sampling request. Individual calls can override this value with the `timeout` field in `ToolCallOptions`. Increase this for servers that perform long-running work.
+</ParamField>
+
+<ParamField path="logLevel" type="'debug' | 'info' | 'warn' | 'error' | 'none'" default="'info'">
+  Controls which internal log messages `MCPClient` writes to the console.
+
+  | Level | What it shows |
+  |---|---|
+  | `debug` | All messages including request/response details |
+  | `info` | Connection events and tool call completions |
+  | `warn` | Non-fatal issues such as retry attempts |
+  | `error` | Failures only |
+  | `none` | Suppresses all output — recommended for test environments |
+
+  Set to `'error'` or `'none'` in test suites to keep output clean. Change at runtime with `client.setLogLevel(level)`.
+</ParamField>
+
+<ParamField path="enableProtocolLogging" type="boolean" default="false">
+  When `true`, logs the full MCP request and response objects at `debug` level before and after each protocol call. Useful when debugging unexpected server responses, but produces verbose output and should be disabled in normal test runs.
+</ParamField>
+
+<ParamField path="retries" type="number" default="0">
+  Number of additional attempts to make if a request fails. A value of `0` means no retries — the call fails immediately on the first error. A value of `3` means up to four total attempts. Retries use exponential backoff starting from `retryDelay`. Override per call with the `retries` field in `ToolCallOptions`.
+</ParamField>
+
+<ParamField path="retryDelay" type="number" default="1000">
+  Base delay in milliseconds between retry attempts. Each subsequent retry doubles this value (exponential backoff) up to an internal cap of 10 000 ms. Only has an effect when `retries` is greater than `0`.
+</ParamField>
+
+<ParamField path="startupDelay" type="number" default="500">
+  Milliseconds to wait after the transport connects before treating the client as ready. Increase this if your server needs extra time to initialise before it can handle requests.
+</ParamField>
+
+---
+
+## MCPServerConfig
+
+Pass this object to `client.start()`. It describes how to launch the MCP server process.
+
+```typescript
+await client.start({
+  command: 'node',
+  args: ['./dist/my-server.js', '--port', '8080'],
+  env: {
+    NODE_ENV: 'test',
+    API_KEY: process.env.API_KEY,
+  },
+  startupDelay: 1000,
+});
+```
+
+<ParamField path="command" type="string" required>
+  The executable to run. This is passed directly to `StdioClientTransport`, which spawns a child process. Use an absolute path if the binary is not on `PATH`, or use `'node'` for JavaScript servers.
+</ParamField>
+
+<ParamField path="args" type="string[]">
+  Arguments passed to `command`. If omitted, the server is started with no arguments.
+</ParamField>
+
+<ParamField path="env" type="Record<string, string | undefined>">
+  Environment variables merged into the server process environment. `undefined` values are filtered out before the process spawns, so it is safe to spread `process.env` values that may not be set. Variables not listed here are still inherited from the parent process.
+</ParamField>
+
+<ParamField path="startupDelay" type="number">
+  Per-start override for the startup delay. When provided, it takes precedence over the `startupDelay` set in `MCPClientOptions`. Use this to handle servers with variable startup times without changing the global default.
+</ParamField>
+
+---
+
+## ToolCallOptions
+
+Pass this object to `client.callTool()`. The `name` field is required; the rest are optional overrides.
+
+```typescript
+const result = await client.callTool({
+  name: 'analyze-document',
+  arguments: {
+    content: 'The quick brown fox',
+    language: 'en',
+  },
+  timeout: 60000,
+  retries: 2,
+});
+```
+
+<ParamField path="name" type="string" required>
+  Name of the tool to invoke. Must match a tool name returned by `client.listTools()`. Passing a name that the server does not recognise results in an `MCPServerError`.
+</ParamField>
+
+<ParamField path="arguments" type="Record<string, unknown>">
+  Key-value pairs passed as the tool's input. The expected shape is described by the tool's `inputSchema`. If omitted, an empty object is sent.
+</ParamField>
+
+<ParamField path="timeout" type="number">
+  Overrides the global `timeout` from `MCPClientOptions` for this single call. Use for tools that are known to be slow without increasing the timeout for every request.
+</ParamField>
+
+<ParamField path="retries" type="number">
+  Overrides the global `retries` from `MCPClientOptions` for this single call. Useful when a specific tool is known to be flaky and benefits from extra retry attempts without making every call retry.
+</ParamField>
+
+---
+
+## RetryOptions
+
+`RetryOptions` is the internal shape of the resolved retry configuration after merging `MCPClientOptions.retries` and `MCPClientOptions.retryDelay` with the defaults. It is exported from `@slbdn/mcp-tester` for use in custom test utilities or if you need to reference the default values directly.
+
+```typescript
+import type { RetryOptions } from '@slbdn/mcp-tester';
+```
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `maxAttempts` | `number` | `1` (or `retries + 1`) | Total number of attempts including the first. |
+| `baseDelay` | `number` | `1000` | Initial delay between attempts in milliseconds. |
+| `maxDelay` | `number` | `10000` | Maximum delay cap after exponential growth. |
+| `backoffMultiplier` | `number` | `2` | Multiplier applied to `baseDelay` on each retry. |
+
+<Note>
+  You do not pass `RetryOptions` to `MCPClient` directly. Control retry behaviour through `retries` and `retryDelay` in `MCPClientOptions`, or `retries` in `ToolCallOptions`. `RetryOptions` is exported for informational and typing purposes.
+</Note>
+
+---
+
+## Complete configuration example
+
+The following example shows a client configured for a CI environment with conservative timeouts, silent logging, and retry logic for a known-flaky tool.
+
+<CodeGroup>
+
+```typescript client-setup.ts
+import { MCPClient } from '@slbdn/mcp-tester';
+
+const client = new MCPClient({
+  name: 'ci-test-client',
+  version: '2.0.0',
+  timeout: 15000,
+  logLevel: 'none',
+  enableProtocolLogging: false,
+  retries: 2,
+  retryDelay: 500,
+  startupDelay: 1000,
+});
+
+await client.start({
+  command: 'node',
+  args: ['./dist/server.js'],
+  env: {
+    NODE_ENV: 'test',
+    DATABASE_URL: process.env.DATABASE_URL,
+    LOG_LEVEL: 'error',
+  },
+});
+```
+
+```typescript tool-call.ts
+// Per-call overrides for a slow, flaky tool
+const result = await client.callTool({
+  name: 'generate-report',
+  arguments: {
+    format: 'pdf',
+    dateRange: '2024-01-01/2024-12-31',
+  },
+  timeout: 120000, // 2 minutes for this call only
+  retries: 3,      // up to 4 total attempts
+});
+
+console.log(result.content[0].text);
+```
+
+</CodeGroup>
+
+<Note>
+  Changes to `logLevel` made via `client.setLogLevel(level)` take effect immediately and persist for the remainder of the client's lifetime. The level stored in the constructor options is updated in place, so subsequent calls to `setLogLevel` will correctly replace whatever you set previously.
+</Note>

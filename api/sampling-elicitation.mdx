@@ -1,0 +1,192 @@
+---
+title: 'MCPClient sampling and elicitation API — full reference'
+description: 'Reference for requestSampling and setElicitationHandler on MCPClient: parameters, CreateMessageRequestParams fields, handler interface, and test examples.'
+---
+
+Some MCP servers request LLM involvement (sampling) or ask the client to collect input from the user (elicitation). `MCPClient` exposes `requestSampling` to send a sampling request to the server and `setElicitationHandler` to register a callback that responds to elicitation requests initiated by the server.
+
+---
+
+## `requestSampling(request)`
+
+Sends a `sampling/createMessage` request to the MCP server and returns the generated message result.
+
+```typescript
+async requestSampling(request: CreateMessageRequestParams): Promise<CreateMessageResult>
+```
+
+### Parameters
+
+<ParamField path="request" type="CreateMessageRequestParams" required>
+  Sampling request parameters as defined in `@modelcontextprotocol/sdk/types.js`.
+
+  <Expandable title="properties">
+    <ParamField path="request.messages" type="array" required>
+      Array of conversation messages to provide as context. Each message has a `role` (`'user'` or `'assistant'`) and a `content` object with a `type` field (`'text'` or `'image'`) and the associated content.
+    </ParamField>
+
+    <ParamField path="request.maxTokens" type="number" required>
+      Maximum number of tokens to generate in the response.
+    </ParamField>
+
+    <ParamField path="request.modelPreferences" type="object">
+      Optional model selection hints. May include `hints` (array of objects with a `name` string), `costPriority`, `speedPriority`, and `intelligencePriority` (all numbers between 0 and 1).
+    </ParamField>
+
+    <ParamField path="request.systemPrompt" type="string">
+      Optional system-level instruction to prepend to the conversation.
+    </ParamField>
+
+    <ParamField path="request.includeContext" type="string">
+      Optional hint to the server about what context to include. One of `'none'`, `'thisServer'`, or `'allServers'`.
+    </ParamField>
+
+    <ParamField path="request.temperature" type="number">
+      Optional sampling temperature between 0 and 1.
+    </ParamField>
+
+    <ParamField path="request.stopSequences" type="string[]">
+      Optional list of strings that, if generated, cause the model to stop producing tokens.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Return value
+
+<ResponseField name="" type="Promise<CreateMessageResult>">
+  Resolves with a `CreateMessageResult` object from `@modelcontextprotocol/sdk/types.js`.
+
+  <Expandable title="CreateMessageResult properties">
+    <ResponseField name="role" type="string">
+      Role of the generated message, typically `'assistant'`.
+    </ResponseField>
+    <ResponseField name="content" type="object">
+      The generated content. Has a `type` field (`'text'` or `'image'`) and the associated data.
+    </ResponseField>
+    <ResponseField name="model" type="string">
+      Identifier of the model that produced the response.
+    </ResponseField>
+    <ResponseField name="stopReason" type="string">
+      Reason generation stopped, for example `'endTurn'` or `'maxTokens'`.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Errors
+
+Throws `MCPNotStartedError` if called before `start`. Wraps server-side and protocol errors in `MCPServerError` with a message of the form `"Failed to request sampling: <original message>"`.
+
+### Example
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+
+describe('sampling', () => {
+  let client: MCPClient;
+
+  beforeEach(async () => {
+    client = new MCPClient({ logLevel: 'none' });
+    await client.start({ command: 'node', args: ['./examples/mock-server.js'] });
+  });
+
+  afterEach(async () => {
+    if (client.isConnected()) await client.stop();
+  });
+
+  it('should return a sampling result with content', async () => {
+    const result = await client.requestSampling({
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text: 'Say hello in one sentence.',
+          },
+        },
+      ],
+      maxTokens: 50,
+    });
+
+    expect(result.role).toBe('assistant');
+    expect(result.content).toBeDefined();
+    expect(result.model).toBeDefined();
+  });
+});
+```
+
+---
+
+## `setElicitationHandler(handler)`
+
+Registers a callback that the client invokes when the MCP server sends an elicitation request. Elicitation is the mechanism by which a server asks the client to collect structured input from a user.
+
+```typescript
+async setElicitationHandler(
+  handler: (request: {
+    params: { mode?: string; [key: string]: unknown };
+  }) => Promise<{ action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }>
+): Promise<void>
+```
+
+### Parameters
+
+<ParamField path="handler" type="function" required>
+  An async function invoked for each elicitation request from the server.
+
+  <Expandable title="handler signature">
+    <ParamField path="handler.request" type="object">
+      The elicitation request object.
+
+      <Expandable title="request properties">
+        <ParamField path="request.params.mode" type="string">
+          Optional string indicating the kind of elicitation, for example `'form'`. Additional server-specific fields may be present under `request.params`.
+        </ParamField>
+      </Expandable>
+    </ParamField>
+
+    The handler must return a Promise that resolves to an object with:
+
+    <ParamField path="return.action" type="string" required>
+      One of `'accept'`, `'decline'`, or `'cancel'`. Use `'accept'` to supply content, `'decline'` to refuse, and `'cancel'` to abort the interaction.
+    </ParamField>
+
+    <ParamField path="return.content" type="Record<string, unknown>">
+      Optional map of collected values. Only meaningful when `action` is `'accept'`.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Return value
+
+<ResponseField name="" type="Promise<void>">
+  Resolves when the handler is registered. Returns immediately without effect if the client has not yet been started.
+</ResponseField>
+
+### Example
+
+```typescript
+it('should accept a form elicitation with user data', async () => {
+  await client.setElicitationHandler(async (request) => {
+    if (request.params.mode === 'form') {
+      return {
+        action: 'accept',
+        content: {
+          username: 'test-user',
+          email: 'test@example.com',
+        },
+      };
+    }
+
+    return { action: 'decline' };
+  });
+
+  // Trigger a tool that causes the server to send an elicitation request
+  const result = await client.callTool({ name: 'collect-user-info', arguments: {} });
+  expect(result.content).toBeDefined();
+});
+```
+
+<Note>
+  Call `setElicitationHandler` before triggering any server action that may produce an elicitation request. If no handler is registered and the server sends one, the request will be left unanswered.
+</Note>

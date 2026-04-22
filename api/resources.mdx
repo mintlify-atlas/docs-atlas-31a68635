@@ -1,0 +1,131 @@
+---
+title: 'MCPClient resources API — listResources and readResource'
+description: 'Reference for listResources and readResource on MCPClient: method signatures, Resource and ReadResourceResult fields, and Jest test examples.'
+---
+
+Resources are named data sources that an MCP server makes available for reading. `MCPClient` provides two methods for working with them: `listResources` to discover what URIs the server exposes, and `readResource` to fetch the content at a given URI. Both methods require an active connection.
+
+---
+
+## `listResources()`
+
+Sends a `resources/list` request to the server and returns all available resources.
+
+```typescript
+async listResources(): Promise<Resource[]>
+```
+
+### Return value
+
+<ResponseField name="" type="Promise<Resource[]>">
+  Resolves with an array of `Resource` objects from `@modelcontextprotocol/sdk/types.js`. Returns an empty array if the server exposes no resources.
+
+  <Expandable title="Resource properties">
+    <ResponseField name="uri" type="string">
+      Unique URI that identifies the resource. Pass this value to `readResource` to fetch the content.
+    </ResponseField>
+    <ResponseField name="name" type="string">
+      Human-readable display name for the resource.
+    </ResponseField>
+    <ResponseField name="description" type="string">
+      Optional description of what the resource contains.
+    </ResponseField>
+    <ResponseField name="mimeType" type="string">
+      Optional MIME type of the resource content, for example `'application/json'` or `'text/plain'`.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Errors
+
+Throws `MCPNotStartedError` if called before `start`. Wraps any server-side or protocol error in `MCPServerError` with a message of the form `"Failed to list resources: <original message>"`.
+
+### Example
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+
+describe('resources', () => {
+  let client: MCPClient;
+
+  beforeEach(async () => {
+    client = new MCPClient({ logLevel: 'none' });
+    await client.start({ command: 'node', args: ['./examples/mock-server.js'] });
+  });
+
+  afterEach(async () => {
+    if (client.isConnected()) await client.stop();
+  });
+
+  it('should list resources with URIs', async () => {
+    const resources = await client.listResources();
+
+    expect(resources.length).toBeGreaterThan(0);
+    expect(resources[0].uri).toBeDefined();
+    expect(resources[0].name).toBeDefined();
+  });
+});
+```
+
+---
+
+## `readResource(uri)`
+
+Sends a `resources/read` request to the server and returns the content at the given URI.
+
+```typescript
+async readResource(uri: string): Promise<ReadResourceResult>
+```
+
+### Parameters
+
+<ParamField path="uri" type="string" required>
+  URI of the resource to read. Must match a URI returned by `listResources`.
+</ParamField>
+
+### Return value
+
+<ResponseField name="" type="Promise<ReadResourceResult>">
+  Resolves with a `ReadResourceResult` object from `@modelcontextprotocol/sdk/types.js`.
+
+  <Expandable title="ReadResourceResult properties">
+    <ResponseField name="contents" type="array">
+      Array of resource content items. Each item has a `uri` field identifying the source and either a `text` field (for text content) or a `blob` field (for binary content encoded as a base-64 string).
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Errors
+
+Throws `MCPNotStartedError` if called before `start`. Wraps server-side and protocol errors in `MCPServerError` with a message of the form `"Failed to read resource <uri>: <original message>"`.
+
+### Example
+
+```typescript
+it('should list then read a resource', async () => {
+  const resources = await client.listResources();
+  expect(resources.length).toBeGreaterThan(0);
+
+  const uri = resources[0].uri;
+  const result = await client.readResource(uri);
+
+  expect(result.contents).toBeDefined();
+  expect(result.contents.length).toBeGreaterThan(0);
+  expect(result.contents[0].uri).toBe(uri);
+});
+
+it('should return text content for a text resource', async () => {
+  const result = await client.readResource('text://example');
+
+  const firstItem = result.contents[0] as { uri: string; text: string };
+  expect(typeof firstItem.text).toBe('string');
+  expect(firstItem.text.length).toBeGreaterThan(0);
+});
+```
+
+---
+
+<Tip>
+  Always call `listResources` first in tests to confirm the URIs you intend to read. Hard-coding a URI that the server does not actually expose will produce an `MCPServerError`.
+</Tip>

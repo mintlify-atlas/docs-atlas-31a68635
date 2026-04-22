@@ -1,0 +1,316 @@
+---
+title: "Writing Jest tests with MCP Tester"
+description: "Learn the core patterns for writing Jest tests with MCPClient: describe/beforeEach/afterEach setup, async/await, error testing, and custom matchers."
+keywords: ["mcp tester", "jest", "testing", "mcpclient", "custom matchers", "test helpers"]
+---
+
+MCP Tester is designed around the assumption that you are writing Jest tests. This guide covers the patterns you will use in almost every test file: the describe/beforeEach/afterEach structure that keeps setup and teardown out of individual tests, the async/await convention required for all MCP operations, cleanup that prevents orphaned server processes, error assertions, and the custom matchers and helpers that reduce boilerplate across your test suite.
+
+## Basic test structure
+
+Every test suite that connects to a server follows the same three-part skeleton: declare the client in the `describe` scope, create it in `beforeEach`, and stop it in `afterEach`.
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+
+describe('My MCP Server', () => {
+  let client: MCPClient;
+
+  beforeEach(async () => {
+    client = new MCPClient({
+      name: 'test-client',
+      version: '1.0.0',
+      timeout: 30000,
+    });
+
+    await client.start({
+      command: 'node',
+      args: ['./my-server.js'],
+      env: {
+        NODE_ENV: 'test',
+      },
+    });
+  });
+
+  afterEach(async () => {
+    if (client.isConnected()) {
+      await client.stop();
+    }
+  });
+
+  it('should list available tools', async () => {
+    const tools = await client.listTools();
+    expect(tools.length).toBeGreaterThan(0);
+  });
+});
+```
+
+<Note>
+  Create a **new** `MCPClient` in each `beforeEach`, not once at the module level. Reusing the same instance across tests causes failures when one test stops the client and the next tries to call methods on it.
+</Note>
+
+## Async/await pattern
+
+Every method on `MCPClient` that communicates with the server returns a `Promise`. Always `await` these calls — returning the promise without awaiting it causes Jest to mark the test as passing before the operation completes, hiding real failures.
+
+```typescript
+it('should call the echo tool', async () => {
+  // Correct: await the result
+  const result = await client.callTool({
+    name: 'echo',
+    arguments: { message: 'hello' },
+  });
+  expect(result.content[0].text).toBe('Echo: hello');
+});
+```
+
+```typescript
+it('should NOT call the echo tool like this', async () => {
+  // Wrong: the assertion runs before the promise resolves
+  const result = client.callTool({ name: 'echo', arguments: { message: 'hello' } });
+  expect(result).toBeDefined(); // passes, but result is a Promise, not a ToolResult
+});
+```
+
+## Cleanup pattern
+
+The `isConnected()` guard in `afterEach` is important. If `beforeEach` fails partway through — for example, because the server command cannot be found — the client may be in a half-initialized state. Calling `stop()` on a client that never connected throws, which would obscure the original error.
+
+```typescript
+afterEach(async () => {
+  if (client.isConnected()) {
+    await client.stop();
+  }
+});
+```
+
+This pattern is safe to call multiple times and handles both the success path and the failure path correctly.
+
+## Error testing
+
+Use `expect(...).rejects.toThrow()` to assert that a call throws. Await the entire expression — not just the inner call — so Jest can inspect the rejection.
+
+```typescript
+it('should throw when calling a tool that does not exist', async () => {
+  await expect(
+    client.callTool({ name: 'non-existent-tool', arguments: {} })
+  ).rejects.toThrow();
+});
+
+it('should throw with a specific message', async () => {
+  await expect(
+    client.callTool({ name: 'error_tool', arguments: { message: 'test error' } })
+  ).rejects.toThrow('test error');
+});
+
+it('should throw before start is called', async () => {
+  const unstarted = new MCPClient();
+  await expect(unstarted.listTools()).rejects.toThrow('Client not started');
+});
+```
+
+<Warning>
+  If you forget to `await` the `expect(...)` expression, Jest will not catch the rejection and the test will pass silently even when the call succeeds.
+</Warning>
+
+## Testing tools
+
+`listTools()` returns an array of `Tool` objects. `callTool()` returns a `CallToolResult` whose `content` array holds the response items.
+
+```typescript
+it('should list tools and each tool should have required properties', async () => {
+  const tools = await client.listTools();
+
+  expect(tools.length).toBeGreaterThan(0);
+
+  for (const tool of tools) {
+    expect(tool.name).toBeDefined();
+    expect(tool.description).toBeDefined();
+    expect(tool.inputSchema).toBeDefined();
+  }
+});
+
+it('should call the add tool and return the correct sum', async () => {
+  const result = await client.callTool({
+    name: 'add',
+    arguments: { a: 5, b: 3 },
+  });
+
+  expect(result.content[0].text).toBe('5 + 3 = 8');
+});
+```
+
+## Testing resources
+
+`listResources()` returns an array of `Resource` objects. `readResource()` accepts a URI string and returns a `ReadResourceResult` whose `contents` array holds the resource data.
+
+```typescript
+it('should list resources and expose expected URIs', async () => {
+  const resources = await client.listResources();
+  const uris = resources.map((r) => r.uri);
+
+  expect(uris).toContain('text://example');
+  expect(uris).toContain('config://settings');
+});
+
+it('should read a JSON resource and parse it correctly', async () => {
+  const result = await client.readResource('config://settings');
+
+  expect(result.contents).toBeDefined();
+  const content = result.contents[0] as { text: string };
+  const parsed = JSON.parse(content.text);
+
+  expect(parsed).toHaveProperty('setting1');
+  expect(parsed).toHaveProperty('setting2');
+});
+```
+
+## Testing prompts
+
+`listPrompts()` returns an array of `Prompt` objects. `getPrompt()` accepts a name and an optional arguments record and returns a `GetPromptResult` whose `messages` array holds the generated content.
+
+```typescript
+it('should list prompts with name and description', async () => {
+  const prompts = await client.listPrompts();
+
+  expect(prompts.length).toBeGreaterThan(0);
+  expect(prompts[0].name).toBeDefined();
+  expect(prompts[0].description).toBeDefined();
+});
+
+it('should get the greet prompt with a name argument', async () => {
+  const result = await client.getPrompt('greet', { name: 'Alice' });
+
+  expect(result.messages).toBeDefined();
+  const content = result.messages[0].content as { text: string };
+  expect(content.text).toContain('Alice');
+});
+
+it('should get the summarize prompt with text argument', async () => {
+  const result = await client.getPrompt('summarize', { text: 'This is test text' });
+
+  const content = result.messages[0].content as { text: string };
+  expect(content.text).toContain('This is test text');
+});
+```
+
+## Custom Jest matchers
+
+MCP Tester ships four custom matchers that produce clear failure messages. Import them from `matchers.ts` and register them with `expect.extend()` at the top of your test file.
+
+```typescript
+import { toHaveTool, toHaveResource, toHavePrompt, toHaveToolWithSchema } from './matchers.js';
+import { describe, it, expect, beforeEach } from '@jest/globals';
+
+// Register all custom matchers
+expect.extend({ toHaveTool, toHaveResource, toHavePrompt, toHaveToolWithSchema });
+```
+
+Once registered, use them as regular matchers:
+
+```typescript
+it('should expose the echo tool', async () => {
+  const tools = await client.listTools();
+  // @ts-expect-error - Custom matcher registered at runtime
+  expect(tools).toHaveTool('echo');
+});
+
+it('should expose the config settings resource', async () => {
+  const resources = await client.listResources();
+  // @ts-expect-error - Custom matcher registered at runtime
+  expect(resources).toHaveResource('config://settings');
+});
+
+it('should expose the greet prompt', async () => {
+  const prompts = await client.listPrompts();
+  // @ts-expect-error - Custom matcher registered at runtime
+  expect(prompts).toHavePrompt('greet');
+});
+
+it('should have an input schema on the add tool', async () => {
+  const tools = await client.listTools();
+  // @ts-expect-error - Custom matcher registered at runtime
+  expect(tools).toHaveToolWithSchema('add');
+});
+```
+
+<AccordionGroup>
+  <Accordion title="What failure messages do the custom matchers produce?">
+    When `toHaveTool` fails, the message lists all tool names found so you can see at a glance what the server actually returned. For example:
+
+    ```
+    Expected tools to have "calculate", found: echo, add, delay, error_tool
+    ```
+
+    `toHaveResource` and `toHavePrompt` follow the same pattern, listing found URIs and names respectively.
+  </Accordion>
+  <Accordion title="Why is @ts-expect-error needed?">
+    The custom matchers are registered at runtime via `expect.extend()`. TypeScript does not know about them at compile time, so calling them without a suppression directive produces a type error. Using `@ts-expect-error` (rather than `@ts-ignore`) is the correct approach because ESLint enforces it and it will flag the suppression if the error is ever resolved upstream.
+  </Accordion>
+</AccordionGroup>
+
+## Test helpers
+
+The `helpers.ts` module provides utility functions that reduce setup boilerplate across multiple test files.
+
+### createTestClient
+
+Creates an `MCPClient` pre-configured with quiet logging and sensible defaults — useful when you just need an unstarted client instance.
+
+```typescript
+import { createTestClient } from './helpers.js';
+
+it('should not be connected before start', () => {
+  const client = createTestClient();
+  expect(client.isConnected()).toBe(false);
+});
+```
+
+### createTestSuite
+
+Returns an object with a `client`, a `setup()` function that starts it, and a `teardown()` function that stops it. Both `setup()` and `teardown()` are idempotent — safe to call multiple times.
+
+```typescript
+import { createTestSuite, createMockServerConfig } from './helpers.js';
+
+describe('Using createTestSuite', () => {
+  const suite = createTestSuite(createMockServerConfig());
+
+  beforeEach(async () => {
+    await suite.setup();
+  });
+
+  afterEach(async () => {
+    await suite.teardown();
+  });
+
+  it('should list tools via suite client', async () => {
+    const tools = await suite.client.listTools();
+    expect(tools).toBeDefined();
+  });
+});
+```
+
+### createMockServerConfig
+
+Returns an `MCPServerConfig` that points to the compiled mock server fixture. Use this in any test that needs a real stdio connection without providing a custom server.
+
+```typescript
+import { createMockServerConfig } from './helpers.js';
+
+const config = createMockServerConfig();
+// { command: 'node', args: ['./dist/__tests__/fixtures/mock-server.js'], env: { NODE_ENV: 'test' } }
+```
+
+### Additional helpers
+
+| Function | Description |
+|---|---|
+| `setupTestServer(config, options?)` | Starts a client and returns it. Use in `beforeEach`. |
+| `teardownTestServer(client)` | Stops a client if connected. Use in `afterEach`. |
+| `waitForClientState(client, isConnected, timeout?)` | Polls until the client reaches the expected connection state. |
+| `runWithTimeout(fn, timeout?)` | Races an async function against a timeout rejection. |
+| `retryUntil(fn, maxAttempts?, delay?)` | Retries an async function until it resolves or exhausts attempts. |
+| `callTool(client, toolName, args?)` | Thin wrapper around `client.callTool()` with an empty-object default for arguments. |
+| `validateToolResult(result)` | Returns `{ valid: boolean, error?: string }` after checking that a result has a `content` array. |

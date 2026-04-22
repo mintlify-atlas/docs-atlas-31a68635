@@ -1,0 +1,69 @@
+---
+title: "MCP Tester overview and key features"
+description: "MCP Tester is a TypeScript library that gives you a production-ready MCP client for writing Jest tests against any Model Context Protocol server."
+---
+
+MCP Tester is a minimal TypeScript library built for one purpose: making it straightforward to write automated tests for [Model Context Protocol](https://spec.modelcontextprotocol.io) servers. It wraps the official `@modelcontextprotocol/sdk` in a clean, Jest-friendly API so you can assert on your server's tools, resources, prompts, sampling, and elicitation behavior — in CI/CD pipelines or locally — without managing low-level transport wiring yourself.
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Full MCP protocol coverage" icon="shield-check" href="/api/overview">
+    Test tools, resources, prompts, sampling, and elicitation — the complete MCP surface — through a single `MCPClient` instance.
+  </Card>
+  <Card title="Official SDK foundation" icon="cube" href="/api/overview">
+    Built on `@modelcontextprotocol/sdk` v1.29.0 for standards-compliant behavior that tracks the spec as it evolves.
+  </Card>
+  <Card title="Mock server included" icon="server" href="/guides/mock-server">
+    A built-in `MockMCPServer` lets you unit-test without spawning a real server process, keeping tests fast and self-contained.
+  </Card>
+  <Card title="Custom Jest matchers" icon="flask" href="/guides/writing-tests">
+    `toHaveTool`, `toHaveResource`, and `toHavePrompt` matchers reduce assertion boilerplate and produce readable failure messages.
+  </Card>
+  <Card title="Retry with exponential backoff" icon="rotate" href="/reference/configuration">
+    Configurable per-client and per-call retry logic handles flaky server startup and intermittent failures gracefully.
+  </Card>
+  <Card title="CI/CD ready" icon="circle-check" href="/guides/cicd-integration">
+    Tested on Node.js 18, 20, and 21 in GitHub Actions. A ready-to-use workflow file is included in the repository.
+  </Card>
+  <Card title="stdio transport" icon="terminal" href="/api/lifecycle">
+    Connects to local server processes over stdin/stdout via `StdioClientTransport`, the transport used by most MCP server implementations.
+  </Card>
+  <Card title="Full TypeScript support" icon="code" href="/api/overview">
+    Ships with `.d.ts` declaration files and re-exports all relevant SDK types so your tests get full IntelliSense.
+  </Card>
+</CardGroup>
+
+## Node.js compatibility
+
+MCP Tester requires Node.js 18 or later and is automatically tested against three versions in CI:
+
+| Node.js version | Status | Notes |
+| --- | --- | --- |
+| 18.x | Supported | Minimum required version. Use 18.17.0 or later. |
+| 20.x (LTS) | Supported | Recommended for production use. |
+| 21.x | Supported | Latest stable; all tests pass. |
+| 22.x | Supported | Tested in CI; compatible. |
+
+<Note>
+  If you are on Node.js 18.0–18.16, you may hit ESM-related edge cases. Upgrade to 18.17.0 or later to avoid them.
+</Note>
+
+MCP Tester targets ES2022 modules. Your `tsconfig.json` must set `"target": "ES2022"` and `"module": "ES2022"` to compile without errors. See the [Installation](/installation) page for the full TypeScript configuration.
+
+## How it works
+
+When you call `client.start()`, MCP Tester uses `StdioClientTransport` from the official SDK to spawn your server process and establish an MCP session over stdin/stdout. All subsequent calls — `listTools()`, `callTool()`, `readResource()`, and so on — translate to typed MCP protocol requests and return validated, typed results. When you call `client.stop()`, the transport shuts down the child process cleanly.
+
+Because the transport manages the server process lifecycle, you do not need to spawn or kill processes manually. The `isConnected()` method lets you guard cleanup in `afterEach` hooks so tests never leave orphaned processes behind.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Connect to your MCP server and write your first passing Jest test in under five minutes.
+  </Card>
+  <Card title="Installation" icon="download" href="/installation">
+    Full installation instructions, TypeScript setup, and Jest ESM configuration.
+  </Card>
+</CardGroup>

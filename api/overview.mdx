@@ -1,0 +1,76 @@
+---
+title: 'MCPClient API reference — complete method overview'
+description: 'Full overview of the MCPClient class exported by @slbdn/mcp-tester: every public method, its purpose, and links to detailed per-topic reference pages.'
+---
+
+The `@slbdn/mcp-tester` package exports a single primary class, `MCPClient`, along with a set of typed error classes and logging utilities. `MCPClient` wraps the official `@modelcontextprotocol/sdk` and exposes a clean, async-first API designed for writing Jest tests against MCP servers that communicate over stdio.
+
+## Import
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+```
+
+The package also exports all error classes and logger types from the same entry point:
+
+```typescript
+import {
+  MCPClient,
+  MCPClientError,
+  MCPTimeoutError,
+  MCPConnectionError,
+  MCPNotStartedError,
+  MCPAlreadyStartedError,
+  MCPServerError,
+} from '@slbdn/mcp-tester';
+
+import type { Logger, LoggerOptions, LogLevel } from '@slbdn/mcp-tester';
+```
+
+## Public methods
+
+| Method | Returns | Description |
+|---|---|---|
+| `new MCPClient(options?)` | `MCPClient` | Constructs a client with optional configuration |
+| `start(config)` | `Promise<void>` | Spawns the server process and opens the MCP connection |
+| `stop()` | `Promise<void>` | Closes the connection and terminates the server process |
+| `isConnected()` | `boolean` | Returns `true` when the client is connected |
+| `listTools()` | `Promise<Tool[]>` | Lists all tools exposed by the server |
+| `callTool(options)` | `Promise<CallToolResult>` | Calls a named tool with optional arguments |
+| `listResources()` | `Promise<Resource[]>` | Lists all resources exposed by the server |
+| `readResource(uri)` | `Promise<ReadResourceResult>` | Reads a resource by its URI |
+| `listPrompts()` | `Promise<Prompt[]>` | Lists all prompts exposed by the server |
+| `getPrompt(name, args?)` | `Promise<GetPromptResult>` | Retrieves a prompt template with optional argument values |
+| `requestSampling(request)` | `Promise<CreateMessageResult>` | Sends a sampling/createMessage request to the server |
+| `setElicitationHandler(handler)` | `Promise<void>` | Registers a handler for server-initiated elicitation requests |
+| `setNotificationHandlers(handlers)` | `void` | Registers handlers for server-initiated notifications |
+| `setLogLevel(level)` | `void` | Changes the active log level at runtime |
+
+## Detailed reference
+
+<CardGroup cols={2}>
+  <Card title="Lifecycle" icon="power-off" href="/api/lifecycle">
+    Constructor, `start`, `stop`, and `isConnected` — how to set up and tear down a test session.
+  </Card>
+  <Card title="Tools" icon="wrench" href="/api/tools">
+    `listTools` and `callTool` — discover and invoke tools exposed by your MCP server.
+  </Card>
+  <Card title="Resources" icon="file" href="/api/resources">
+    `listResources` and `readResource` — list and read data resources served by the MCP server.
+  </Card>
+  <Card title="Prompts" icon="message-square" href="/api/prompts">
+    `listPrompts` and `getPrompt` — retrieve prompt templates with or without arguments.
+  </Card>
+  <Card title="Sampling & elicitation" icon="brain" href="/api/sampling-elicitation">
+    `requestSampling` and `setElicitationHandler` — test LLM-adjacent server capabilities.
+  </Card>
+  <Card title="Notifications" icon="bell" href="/api/notifications">
+    `setNotificationHandlers` — capture server-initiated logging and resource-change events.
+  </Card>
+  <Card title="Errors" icon="triangle-alert" href="/api/errors">
+    All six error classes with codes, constructors, and catch patterns.
+  </Card>
+  <Card title="Logger" icon="terminal" href="/api/logger">
+    `LogLevel`, `Logger` interface, `ConsoleLogger`, `NoOpLogger`, and `setLogLevel`.
+  </Card>
+</CardGroup>

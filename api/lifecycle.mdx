@@ -1,0 +1,216 @@
+---
+title: 'MCPClient lifecycle — start, stop, and isConnected API'
+description: 'Complete reference for MCPClient constructor options, start, stop, and isConnected — including the recommended Jest afterEach cleanup pattern.'
+---
+
+Every test session follows the same four-step lifecycle: construct a client, call `start` to connect to the server process, exercise the server through other methods, then call `stop` to cleanly shut everything down. This page documents each step and shows the recommended Jest cleanup pattern.
+
+---
+
+## `new MCPClient(options?)`
+
+Constructs a new `MCPClient` instance. No network or process activity occurs at construction time.
+
+```typescript
+constructor(options: MCPClientOptions = {})
+```
+
+### Parameters
+
+<ParamField path="options" type="MCPClientOptions">
+  Optional configuration object. All fields have defaults and can be omitted.
+
+  <Expandable title="properties">
+    <ParamField path="options.name" type="string" default="'mcp-test-client'">
+      Client identifier sent to the server during the MCP handshake.
+    </ParamField>
+
+    <ParamField path="options.version" type="string" default="'1.0.0'">
+      Client version string sent during the MCP handshake.
+    </ParamField>
+
+    <ParamField path="options.timeout" type="number" default="30000">
+      Default request timeout in milliseconds, applied to every method call unless overridden per-call.
+    </ParamField>
+
+    <ParamField path="options.logLevel" type="string" default="'info'">
+      Initial log level. One of `'debug'`, `'info'`, `'warn'`, `'error'`, or `'none'`. Use `'none'` to suppress all output in CI.
+    </ParamField>
+
+    <ParamField path="options.enableProtocolLogging" type="boolean" default="false">
+      When `true`, raw MCP request and response objects are logged at the `debug` level.
+    </ParamField>
+
+    <ParamField path="options.retries" type="number" default="0">
+      Number of automatic retries for failed requests. A value of `0` means no retries.
+    </ParamField>
+
+    <ParamField path="options.retryDelay" type="number" default="1000">
+      Base delay in milliseconds between retry attempts. Subsequent retries use exponential backoff.
+    </ParamField>
+
+    <ParamField path="options.startupDelay" type="number" default="500">
+      Milliseconds to wait after the transport connects before sending the first request.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Example
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+
+const client = new MCPClient({
+  name: 'my-test-client',
+  version: '1.0.0',
+  timeout: 15000,
+  logLevel: 'warn',
+  retries: 2,
+  retryDelay: 500,
+});
+```
+
+---
+
+## `start(config)`
+
+Spawns the MCP server process and opens the protocol connection via stdio. This method must be awaited before calling any other client method.
+
+```typescript
+async start(config: MCPServerConfig): Promise<void>
+```
+
+### Parameters
+
+<ParamField path="config" type="MCPServerConfig" required>
+  Server launch configuration.
+
+  <Expandable title="properties">
+    <ParamField path="config.command" type="string" required>
+      Executable to run, for example `'node'` or `'python3'`. Must be available on `PATH`.
+    </ParamField>
+
+    <ParamField path="config.args" type="string[]">
+      Arguments passed to the command. Defaults to an empty array.
+    </ParamField>
+
+    <ParamField path="config.env" type="Record<string, string | undefined>">
+      Environment variables for the server process. Merged with the current `process.env`; `undefined` values are filtered out automatically.
+    </ParamField>
+
+    <ParamField path="config.startupDelay" type="number">
+      Milliseconds to wait after spawning before connecting. Overrides the client-level `startupDelay` option.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Return value
+
+<ResponseField name="" type="Promise<void>">
+  Resolves when the MCP connection is established. Rejects with `MCPAlreadyStartedError` if `start` is called on an already-running client, or with the underlying transport/protocol error if the server fails to start.
+</ResponseField>
+
+### Example
+
+```typescript
+await client.start({
+  command: 'node',
+  args: ['./my-server.js', '--port', '0'],
+  env: {
+    NODE_ENV: 'test',
+    API_KEY: process.env.API_KEY, // undefined values are filtered
+  },
+});
+```
+
+---
+
+## `stop()`
+
+Closes the MCP protocol connection and terminates the server process. Safe to call even if the client was never fully started.
+
+```typescript
+async stop(): Promise<void>
+```
+
+### Return value
+
+<ResponseField name="" type="Promise<void>">
+  Resolves after both the client connection and the transport (server process) have been closed. Warnings are logged for any close errors but they are not re-thrown.
+</ResponseField>
+
+### Example
+
+```typescript
+await client.stop();
+```
+
+---
+
+## `isConnected()`
+
+Returns a boolean indicating whether the client currently holds an active connection.
+
+```typescript
+isConnected(): boolean
+```
+
+### Return value
+
+<ResponseField name="" type="boolean">
+  `true` when both the internal `Client` and `StdioClientTransport` instances are non-null. `false` before `start` is called or after `stop` completes.
+</ResponseField>
+
+### Example
+
+```typescript
+console.log(client.isConnected()); // false
+
+await client.start({ command: 'node', args: ['./server.js'] });
+console.log(client.isConnected()); // true
+
+await client.stop();
+console.log(client.isConnected()); // false
+```
+
+---
+
+## Full lifecycle with Jest cleanup
+
+The recommended pattern is to create a fresh client in `beforeEach` and unconditionally stop it in `afterEach`. Guarding `stop` with `isConnected` avoids errors when a test intentionally leaves the client disconnected.
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+
+describe('My MCP Server', () => {
+  let client: MCPClient;
+
+  beforeEach(async () => {
+    client = new MCPClient({
+      name: 'test-client',
+      timeout: 10000,
+      logLevel: 'none', // suppress output during tests
+    });
+
+    await client.start({
+      command: 'node',
+      args: ['./examples/mock-server.js'],
+    });
+  });
+
+  afterEach(async () => {
+    if (client.isConnected()) {
+      await client.stop();
+    }
+  });
+
+  it('should connect successfully', () => {
+    expect(client.isConnected()).toBe(true);
+  });
+});
+```
+
+<Note>
+  Always use `afterEach` (not `afterAll`) for cleanup in integration tests. Each test gets an isolated server process, which avoids state leakage between tests.
+</Note>

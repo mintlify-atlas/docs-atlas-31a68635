@@ -1,0 +1,349 @@
+---
+title: "Advanced MCPClient usage patterns"
+description: "Concurrent tool calls, per-call timeouts, retry with exponential backoff, notification handlers, elicitation, and protocol logging in MCP Tester."
+keywords: ["mcp tester", "concurrent", "timeout", "retry", "notifications", "elicitation", "protocol logging"]
+---
+
+MCP Tester's `MCPClient` goes beyond basic tool calls and resource reads. This guide covers the capabilities you will reach for once your core tests are passing: running multiple tool calls in parallel with `Promise.all`, overriding timeouts per call, configuring exponential backoff retry logic, subscribing to server-initiated notifications, handling elicitation requests from the server, enabling protocol-level logging for debugging, and changing the log level dynamically at runtime.
+
+## Concurrent tool calls with Promise.all
+
+`MCPClient` supports multiple simultaneous in-flight requests. Pass an array of `callTool()` promises to `Promise.all()` to execute them concurrently and collect all results when they settle.
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+
+const client = new MCPClient({ timeout: 30000 });
+await client.start({ command: 'node', args: ['./my-server.js'] });
+
+const results = await Promise.all([
+  client.callTool({ name: 'echo', arguments: { message: 'Task 1' } }),
+  client.callTool({ name: 'echo', arguments: { message: 'Task 2' } }),
+  client.callTool({ name: 'echo', arguments: { message: 'Task 3' } }),
+  client.callTool({ name: 'add', arguments: { a: 1, b: 2 } }),
+  client.callTool({ name: 'add', arguments: { a: 3, b: 4 } }),
+]);
+
+results.forEach((result, index) => {
+  console.log(`Result ${index + 1}:`, result.content[0].text);
+});
+```
+
+In a Jest test, you can use `Promise.all` both to verify results and to assert that concurrent calls complete within an acceptable duration:
+
+```typescript
+it('should handle multiple concurrent tool calls', async () => {
+  const start = Date.now();
+
+  const [echo1, echo2, sum] = await Promise.all([
+    client.callTool({ name: 'echo', arguments: { message: 'hello' } }),
+    client.callTool({ name: 'echo', arguments: { message: 'world' } }),
+    client.callTool({ name: 'add', arguments: { a: 10, b: 20 } }),
+  ]);
+
+  const duration = Date.now() - start;
+
+  expect(echo1.content[0].text).toBe('Echo: hello');
+  expect(echo2.content[0].text).toBe('Echo: world');
+  expect(sum.content[0].text).toContain('30');
+
+  // Concurrent calls complete faster than sequential
+  console.log(`Completed 3 concurrent calls in ${duration}ms`);
+});
+```
+
+<Note>
+  `Promise.all` rejects immediately if any individual call rejects. If you need partial results when some calls fail, use `Promise.allSettled` instead.
+</Note>
+
+## Custom timeout per call
+
+`MCPClient` has a global default timeout set in the constructor (default: 30 000 ms). Override it for any individual `callTool()` invocation by passing `timeout` in the options object.
+
+```typescript
+// Global timeout: 30 seconds
+const client = new MCPClient({ timeout: 30000 });
+
+// This particular call uses 60 seconds
+const result = await client.callTool({
+  name: 'slow-operation',
+  arguments: { duration: 5000 },
+  timeout: 60000,
+});
+
+// This call uses the global 30-second default
+const quick = await client.callTool({
+  name: 'echo',
+  arguments: { message: 'hello' },
+});
+```
+
+The per-call `timeout` only applies to `callTool()`. The `listTools()`, `listResources()`, `listPrompts()`, `readResource()`, and `getPrompt()` calls use the global constructor timeout.
+
+<Tip>
+  For slow operations that are expected to take a long time (data exports, model inference), set a generous per-call timeout rather than increasing the global timeout. This keeps other operations responsive.
+</Tip>
+
+## Retry logic with exponential backoff
+
+`MCPClient` includes built-in retry support with exponential backoff. Configure it in the constructor with `retries` (number of additional attempts after the first failure) and `retryDelay` (base delay in milliseconds between attempts).
+
+```typescript
+const client = new MCPClient({
+  retries: 3,       // try up to 4 times total (1 initial + 3 retries)
+  retryDelay: 1000, // start with 1 second; doubles each attempt
+  timeout: 30000,
+});
+```
+
+The backoff schedule for `retryDelay: 1000` and `retries: 3`:
+
+| Attempt | Delay before this attempt |
+|---|---|
+| 1 (initial) | — |
+| 2 | 1 000 ms |
+| 3 | 2 000 ms |
+| 4 | 4 000 ms (capped at `maxDelay`: 10 000 ms) |
+
+You can also override the retry count for an individual `callTool()` call:
+
+```typescript
+// Use 5 retries for this specific call regardless of the constructor setting
+const result = await client.callTool({
+  name: 'flaky-operation',
+  arguments: { id: '42' },
+  retries: 5,
+});
+```
+
+The retry defaults are controlled by the internal `DEFAULT_RETRY_OPTIONS` constant:
+
+```typescript
+const DEFAULT_RETRY_OPTIONS = {
+  maxAttempts: 3,
+  baseDelay: 1000,    // ms
+  maxDelay: 10000,    // ms cap
+  backoffMultiplier: 2,
+};
+```
+
+<Warning>
+  Retries are appropriate for transient failures (network blips, server-side resource contention). Do not rely on retries to compensate for a fundamentally broken server implementation — fix the server instead.
+</Warning>
+
+## Notification handlers
+
+MCP servers can push two types of notifications to the client at any time: logging messages and resource list change events. Register handlers for both using `setNotificationHandlers()`.
+
+```typescript
+client.setNotificationHandlers({
+  onLoggingMessage: (level, data) => {
+    // level: 'debug' | 'info' | 'warning' | 'error'
+    console.log(`[Server ${level}] ${data}`);
+
+    if (level === 'error') {
+      // Surface server-side errors in your test output
+      throw new Error(`Server reported error: ${data}`);
+    }
+  },
+  onResourceListChanged: async () => {
+    // The server's resource list changed — re-fetch if needed
+    const updated = await client.listResources();
+    console.log(`Resource list updated: ${updated.length} resources available`);
+  },
+});
+```
+
+`setNotificationHandlers()` can be called before or after `start()`. Call it again at any time to replace the handlers.
+
+In a Jest test, you can use notification handlers to capture server log output and make assertions against it:
+
+```typescript
+it('should capture server log messages', async () => {
+  const logs: Array<{ level: string; data: string }> = [];
+
+  client.setNotificationHandlers({
+    onLoggingMessage: (level, data) => {
+      logs.push({ level, data });
+    },
+  });
+
+  await client.callTool({ name: 'echo', arguments: { message: 'trigger log' } });
+
+  // Verify server produced expected log output (if your server logs on tool calls)
+  if (logs.length > 0) {
+    expect(logs[0].level).toBeDefined();
+    expect(typeof logs[0].data).toBe('string');
+  }
+});
+```
+
+The `onLoggingMessage` callback signature maps directly to the MCP `LoggingMessageNotification` schema:
+
+```typescript
+// Handler interface
+interface NotificationHandler {
+  onLoggingMessage?: (level: string, data: string) => void;
+  onResourceListChanged?: () => void;
+}
+```
+
+## Elicitation handler setup
+
+Some MCP servers request additional input from the client mid-operation — a capability called elicitation. Use `setElicitationHandler()` to register an async handler that receives the request and returns an action.
+
+```typescript
+await client.setElicitationHandler(async (request) => {
+  console.log('Elicitation mode:', request.params.mode);
+
+  if (request.params.mode === 'form') {
+    // Accept the elicitation and provide input
+    return {
+      action: 'accept',
+      content: {
+        username: 'test-user',
+        email: 'test@example.com',
+      },
+    };
+  }
+
+  // Decline other elicitation modes
+  return { action: 'decline' };
+});
+```
+
+The handler receives a `request` object and must return an object with an `action` field:
+
+| Return value | Description |
+|---|---|
+| `{ action: 'accept', content: {...} }` | Accept the request and provide the collected input |
+| `{ action: 'decline' }` | Decline the request; the server should handle this gracefully |
+| `{ action: 'cancel' }` | Cancel the operation that triggered the elicitation |
+
+<Note>
+  `setElicitationHandler()` must be called after `start()`. If the client is not yet connected when you call it, the call silently returns without registering the handler.
+</Note>
+
+In a test, set up the elicitation handler in `beforeEach` after `start()`:
+
+```typescript
+beforeEach(async () => {
+  client = new MCPClient({ timeout: 30000 });
+  await client.start({ command: 'node', args: ['./my-server.js'] });
+
+  await client.setElicitationHandler(async (request) => {
+    if (request.params.mode === 'form') {
+      return {
+        action: 'accept',
+        content: { userInput: 'Sample response' },
+      };
+    }
+    return { action: 'decline' };
+  });
+});
+```
+
+## Protocol logging
+
+When debugging communication issues between the client and server, enable protocol logging to see every request and response logged at the `debug` level.
+
+```typescript
+const client = new MCPClient({
+  enableProtocolLogging: true,
+  logLevel: 'debug',
+});
+```
+
+With protocol logging on, every `listTools()`, `callTool()`, `readResource()`, and other request will log the full request object before it is sent. The output goes to the logger configured by `logLevel` — `'debug'` sends it to `console.debug`.
+
+<Warning>
+  Protocol logging produces verbose output that includes all request parameters. Do not enable it in production or committed test code — use it only during local debugging sessions.
+</Warning>
+
+## Dynamic log level changes
+
+The log level can be changed at any point during a client's lifetime using `setLogLevel()`. This lets you start with quiet logging, increase verbosity when something goes wrong, then quiet it down again.
+
+```typescript
+const client = new MCPClient({ logLevel: 'error' }); // quiet by default
+
+// Something looks wrong — turn up verbosity
+client.setLogLevel('debug');
+
+const tools = await client.listTools(); // now logged in detail
+
+// Return to normal
+client.setLogLevel('warn');
+```
+
+Supported log levels, from most to least verbose:
+
+| Level | Description |
+|---|---|
+| `debug` | All internal operations, request/response details |
+| `info` | Connection events, tool/resource/prompt outcomes |
+| `warn` | Non-fatal problems, retry attempts |
+| `error` | Failures and exceptions only |
+| `none` | All logging suppressed (uses `NoOpLogger`) |
+
+In tests, the helpers module sets `logLevel: 'error'` by default via `DEFAULT_TEST_CLIENT_OPTIONS` to keep test output clean. Override this when you need to see what the client is doing:
+
+```typescript
+import { createTestClient } from './helpers.js';
+
+const client = createTestClient({ logLevel: 'debug' });
+```
+
+## Complete advanced example
+
+The following example from `examples/full-test.ts` combines concurrent requests, notification handling, and elicitation setup in a single test run:
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+
+const client = new MCPClient({
+  name: 'full-test-client',
+  version: '2.0.0',
+  timeout: 30000,
+});
+
+let notificationReceived = false;
+
+await client.start({
+  command: 'node',
+  args: ['./examples/mock-server.js'],
+});
+
+// Set up notification handlers before running operations
+client.setNotificationHandlers({
+  onLoggingMessage: (level, data) => {
+    console.log(`[Notification] ${level}: ${data}`);
+    notificationReceived = true;
+  },
+  onResourceListChanged: () => {
+    console.log('[Notification] Resource list changed');
+    notificationReceived = true;
+  },
+});
+
+// Set up elicitation handler
+await client.setElicitationHandler(async (request) => {
+  if (request.params.mode === 'form') {
+    return { action: 'accept', content: { userInput: 'Sample response' } };
+  }
+  return { action: 'decline' };
+});
+
+// Run five concurrent calls
+const concurrentTasks = [
+  client.callTool({ name: 'echo', arguments: { message: 'Task 1' } }),
+  client.callTool({ name: 'echo', arguments: { message: 'Task 2' } }),
+  client.callTool({ name: 'echo', arguments: { message: 'Task 3' } }),
+  client.callTool({ name: 'add', arguments: { a: 1, b: 2 } }),
+  client.callTool({ name: 'add', arguments: { a: 3, b: 4 } }),
+];
+
+await Promise.all(concurrentTasks);
+
+await client.stop();
+```

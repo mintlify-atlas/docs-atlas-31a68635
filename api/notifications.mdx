@@ -1,0 +1,128 @@
+---
+title: 'MCPClient notifications API — setNotificationHandlers'
+description: 'Reference for setNotificationHandlers on MCPClient: NotificationHandler interface, when each callback fires, and capturing server log messages in tests.'
+---
+
+MCP servers can push unsolicited notifications to the client. `MCPClient` supports two notification types: log messages emitted by the server, and signals that the server's resource list has changed. Use `setNotificationHandlers` to register callbacks for either or both.
+
+---
+
+## `setNotificationHandlers(handlers)`
+
+Registers callbacks for server-initiated notification events.
+
+```typescript
+setNotificationHandlers(handlers: NotificationHandler): void
+```
+
+### Parameters
+
+<ParamField path="handlers" type="NotificationHandler" required>
+  An object whose properties are optional callback functions. Providing only the handlers you care about is valid.
+
+  <Expandable title="NotificationHandler properties">
+    <ParamField path="handlers.onLoggingMessage" type="function">
+      Called when the server emits a `notifications/message` notification. Receives two arguments:
+
+      - `level` (`string`) — The log level reported by the server, for example `'debug'`, `'info'`, `'warning'`, or `'error'`.
+      - `data` (`string`) — The log message content, coerced to a string.
+
+      Signature: `(level: string, data: string) => void`
+    </ParamField>
+
+    <ParamField path="handlers.onResourceListChanged" type="function">
+      Called when the server emits a `notifications/resources/list_changed` notification, indicating that the set of available resources has changed. Receives no arguments.
+
+      Signature: `() => void`
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Return value
+
+<ResponseField name="" type="void">
+  Returns synchronously. The handlers take effect immediately, replacing any previously registered handlers.
+</ResponseField>
+
+### When each handler fires
+
+| Handler | Server notification | Typical use |
+|---|---|---|
+| `onLoggingMessage` | `notifications/message` | Capture server-side log output during a test |
+| `onResourceListChanged` | `notifications/resources/list_changed` | Re-fetch resource list after a mutation |
+
+<Note>
+  Internally, `MCPClient` also logs every received notification at the `debug` level regardless of whether a handler is registered. You do not need a handler to see notifications in the console — set `logLevel: 'debug'` instead.
+</Note>
+
+---
+
+## Capturing server logs in a test
+
+The `onLoggingMessage` handler is especially useful for asserting that a server emits expected log output during a tool call or other operation.
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+
+describe('server notifications', () => {
+  let client: MCPClient;
+
+  beforeEach(async () => {
+    client = new MCPClient({ logLevel: 'none' });
+    await client.start({ command: 'node', args: ['./examples/mock-server.js'] });
+  });
+
+  afterEach(async () => {
+    if (client.isConnected()) await client.stop();
+  });
+
+  it('should capture log messages emitted by the server', async () => {
+    const logs: Array<{ level: string; data: string }> = [];
+
+    client.setNotificationHandlers({
+      onLoggingMessage: (level, data) => {
+        logs.push({ level, data });
+      },
+    });
+
+    await client.callTool({ name: 'echo', arguments: { message: 'trigger log' } });
+
+    expect(logs.length).toBeGreaterThan(0);
+    expect(logs[0].level).toBeDefined();
+  });
+
+  it('should call onResourceListChanged when resources are updated', async () => {
+    let changed = false;
+
+    client.setNotificationHandlers({
+      onResourceListChanged: () => {
+        changed = true;
+      },
+    });
+
+    // Trigger a tool that causes the server to update its resource list
+    await client.callTool({ name: 'add-resource', arguments: { name: 'new-file' } });
+
+    expect(changed).toBe(true);
+  });
+});
+```
+
+---
+
+## Replacing handlers at runtime
+
+Calling `setNotificationHandlers` a second time replaces all previously registered handlers. Pass an empty object to remove all handlers.
+
+```typescript
+// Register handlers before a sensitive operation
+client.setNotificationHandlers({
+  onLoggingMessage: (level, data) => errorLog.push({ level, data }),
+});
+
+await client.callTool({ name: 'important-tool', arguments: {} });
+
+// Remove all handlers after the operation
+client.setNotificationHandlers({});
+```

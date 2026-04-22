@@ -1,0 +1,106 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "MCP Tester",
+  "projectDescription": "A minimal, production-ready TypeScript client library for CI/CD testing of Model Context Protocol (MCP) servers with Jest.",
+  "theme": "luma",
+  "primaryColor": "#848c8e",
+  "lightColor": "#11161e",
+  "darkColor": "#cfd0d2",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/writing-tests",
+              "guides/mock-server",
+              "guides/cicd-integration",
+              "guides/advanced-usage"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/configuration",
+              "reference/error-handling",
+              "reference/test-helpers",
+              "reference/troubleshooting"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "MCPClient",
+            "pages": [
+              "api/overview",
+              "api/lifecycle",
+              "api/tools",
+              "api/resources",
+              "api/prompts",
+              "api/sampling-elicitation",
+              "api/notifications"
+            ]
+          },
+          {
+            "group": "Utilities",
+            "pages": [
+              "api/errors",
+              "api/logger"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Full MCP Protocol Support — tools, resources, prompts, sampling, and elicitation",
+    "Official SDK Integration built on @modelcontextprotocol/sdk v1.29.0",
+    "Jest Integration with 43 tests covering all major functionality",
+    "Built-in MockMCPServer for unit testing without external dependencies",
+    "Full TypeScript support with comprehensive type definitions",
+    "Configurable retry logic with exponential backoff",
+    "Flexible logging system with multiple log levels",
+    "CI/CD ready with GitHub Actions workflow included",
+    "stdio transport optimized for local MCP server testing",
+    "Custom Jest matchers (toHaveTool, toHaveResource, toHavePrompt)"
+  ],
+  "publicApiSurface": [
+    "MCPClient class",
+    "MCPClient.start(config: MCPServerConfig): Promise<void>",
+    "MCPClient.stop(): Promise<void>",
+    "MCPClient.isConnected(): boolean",
+    "MCPClient.listTools(): Promise<Tool[]>",
+    "MCPClient.callTool(options: ToolCallOptions): Promise<CallToolResult>",
+    "MCPClient.listResources(): Promise<Resource[]>",
+    "MCPClient.readResource(uri: string): Promise<ReadResourceResult>",
+    "MCPClient.listPrompts(): Promise<Prompt[]>",
+    "MCPClient.getPrompt(name: string, args?): Promise<GetPromptResult>",
+    "MCPClient.requestSampling(request: CreateMessageRequestParams): Promise<CreateMessageResult>",
+    "MCPClient.setElicitationHandler(handler): Promise<void>",
+    "MCPClient.setNotificationHandlers(handlers: NotificationHandler): void",
+    "MCPClient.setLogLevel(level: LogLevel): void",
+    "MCPClientError",
+    "MCPTimeoutError",
+    "MCPConnectionError",
+    "MCPNotStartedError",
+    "MCPAlreadyStartedError",
+    "MCPServerError",
+    "MCPClientOptions interface",
+    "MCPServerConfig interface",
+    "ToolCallOptions interface",
+    "NotificationHandler interface"
+  ]
+}

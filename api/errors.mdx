@@ -1,0 +1,220 @@
+---
+title: 'MCPClient error classes — all six error types and codes'
+description: 'Reference for all six MCPClient error classes, their fixed error codes, constructor signatures, and Jest and try/catch usage patterns.'
+---
+
+`@slbdn/mcp-tester` exports a typed error hierarchy rooted at `MCPClientError`. Each subclass carries a fixed `code` string that you can use for programmatic error handling without string-matching the message. All six classes are available from the package's main entry point.
+
+## Import
+
+```typescript
+import {
+  MCPClientError,
+  MCPTimeoutError,
+  MCPConnectionError,
+  MCPNotStartedError,
+  MCPAlreadyStartedError,
+  MCPServerError,
+} from '@slbdn/mcp-tester';
+```
+
+---
+
+## `MCPClientError`
+
+The base class for all errors thrown by `MCPClient`. Extend this class when adding custom error types in your own test utilities.
+
+```typescript
+class MCPClientError extends Error {
+  public readonly code: string;
+  constructor(message: string, code: string = 'MCP_CLIENT_ERROR')
+}
+```
+
+<ResponseField name="name" type="string">
+  Always `'MCPClientError'`.
+</ResponseField>
+
+<ResponseField name="code" type="string">
+  Error code string. Defaults to `'MCP_CLIENT_ERROR'` when constructed directly; subclasses set their own codes.
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  Human-readable error description passed to the constructor.
+</ResponseField>
+
+---
+
+## `MCPTimeoutError`
+
+Thrown when a request exceeds its timeout. Carries the timeout value that was exceeded so you can include it in diagnostic output.
+
+```typescript
+class MCPTimeoutError extends MCPClientError {
+  public readonly timeout: number;
+  constructor(message: string, timeout: number)
+}
+```
+
+<ResponseField name="name" type="string">
+  Always `'MCPTimeoutError'`.
+</ResponseField>
+
+<ResponseField name="code" type="string">
+  Always `'MCP_TIMEOUT_ERROR'`.
+</ResponseField>
+
+<ResponseField name="timeout" type="number">
+  The timeout in milliseconds that was exceeded.
+</ResponseField>
+
+---
+
+## `MCPConnectionError`
+
+Thrown when the client cannot establish or maintain a transport-level connection to the server.
+
+```typescript
+class MCPConnectionError extends MCPClientError {
+  constructor(message: string)
+}
+```
+
+<ResponseField name="name" type="string">
+  Always `'MCPConnectionError'`.
+</ResponseField>
+
+<ResponseField name="code" type="string">
+  Always `'MCP_CONNECTION_ERROR'`.
+</ResponseField>
+
+---
+
+## `MCPNotStartedError`
+
+Thrown when any client method that requires an active connection (such as `listTools` or `callTool`) is called before `start` has been awaited.
+
+```typescript
+class MCPNotStartedError extends MCPClientError {
+  constructor()
+}
+```
+
+The message is fixed: `'Client not started. Call start() before using client methods.'`
+
+<ResponseField name="name" type="string">
+  Always `'MCPNotStartedError'`.
+</ResponseField>
+
+<ResponseField name="code" type="string">
+  Always `'MCP_NOT_STARTED'`.
+</ResponseField>
+
+---
+
+## `MCPAlreadyStartedError`
+
+Thrown by `start` when the client is already connected. Call `stop` first if you need to reconnect.
+
+```typescript
+class MCPAlreadyStartedError extends MCPClientError {
+  constructor()
+}
+```
+
+The message is fixed: `'Client already started. Call stop() before starting again.'`
+
+<ResponseField name="name" type="string">
+  Always `'MCPAlreadyStartedError'`.
+</ResponseField>
+
+<ResponseField name="code" type="string">
+  Always `'MCP_ALREADY_STARTED'`.
+</ResponseField>
+
+---
+
+## `MCPServerError`
+
+Thrown when the MCP server returns an error response to a request (`tools/call`, `tools/list`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`, or `sampling/createMessage`). The message includes the original server error text.
+
+```typescript
+class MCPServerError extends MCPClientError {
+  constructor(message: string)
+}
+```
+
+<ResponseField name="name" type="string">
+  Always `'MCPServerError'`.
+</ResponseField>
+
+<ResponseField name="code" type="string">
+  Always `'MCP_SERVER_ERROR'`.
+</ResponseField>
+
+---
+
+## Catch patterns
+
+### Checking the error code
+
+Use `instanceof` checks for branching logic. The `code` property is also available for string-based dispatch.
+
+```typescript
+import {
+  MCPClient,
+  MCPTimeoutError,
+  MCPConnectionError,
+  MCPNotStartedError,
+  MCPServerError,
+} from '@slbdn/mcp-tester';
+
+const client = new MCPClient({ timeout: 5000 });
+
+try {
+  await client.start({ command: 'node', args: ['./server.js'] });
+  await client.callTool({ name: 'slow-tool', arguments: {} });
+} catch (error) {
+  if (error instanceof MCPTimeoutError) {
+    console.error(`Timed out after ${error.timeout}ms`);
+  } else if (error instanceof MCPConnectionError) {
+    console.error('Could not connect to server');
+  } else if (error instanceof MCPNotStartedError) {
+    console.error('Forgot to call start()');
+  } else if (error instanceof MCPServerError) {
+    console.error('Server rejected the request:', error.message);
+  } else {
+    throw error; // re-throw unexpected errors
+  }
+} finally {
+  if (client.isConnected()) {
+    await client.stop();
+  }
+}
+```
+
+### Testing for expected errors in Jest
+
+```typescript
+import { MCPClient, MCPNotStartedError } from '@slbdn/mcp-tester';
+
+it('should throw MCPNotStartedError when called before start', async () => {
+  const client = new MCPClient();
+
+  await expect(client.listTools()).rejects.toThrow(MCPNotStartedError);
+  await expect(client.listTools()).rejects.toMatchObject({ code: 'MCP_NOT_STARTED' });
+});
+
+it('should throw MCPAlreadyStartedError on double start', async () => {
+  const client = new MCPClient({ logLevel: 'none' });
+  await client.start({ command: 'node', args: ['./examples/mock-server.js'] });
+
+  try {
+    await expect(
+      client.start({ command: 'node', args: ['./examples/mock-server.js'] })
+    ).rejects.toMatchObject({ code: 'MCP_ALREADY_STARTED' });
+  } finally {
+    await client.stop();
+  }
+});
+```

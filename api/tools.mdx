@@ -1,0 +1,160 @@
+---
+title: 'MCPClient tools API — listTools and callTool reference'
+description: 'Reference for listTools and callTool on MCPClient: signatures, parameters, return types, error conditions, and complete Jest test examples.'
+---
+
+Tools are the primary interaction point of most MCP servers. `MCPClient` exposes two methods for working with tools: `listTools` to discover what the server offers, and `callTool` to invoke a specific tool and receive its result. Both methods require the client to be connected; calling either before `start` resolves throws `MCPNotStartedError`.
+
+---
+
+## `listTools()`
+
+Sends a `tools/list` request to the server and returns the full list of available tools.
+
+```typescript
+async listTools(): Promise<Tool[]>
+```
+
+### Return value
+
+<ResponseField name="" type="Promise<Tool[]>">
+  Resolves with an array of `Tool` objects from `@modelcontextprotocol/sdk/types.js`. Returns an empty array if the server exposes no tools.
+
+  <Expandable title="Tool properties">
+    <ResponseField name="name" type="string">
+      Unique tool identifier used to call the tool.
+    </ResponseField>
+    <ResponseField name="description" type="string">
+      Human-readable description of what the tool does.
+    </ResponseField>
+    <ResponseField name="inputSchema" type="object">
+      JSON Schema object describing the tool's accepted arguments.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Errors
+
+Throws `MCPNotStartedError` if called before `start`. Wraps any server-side or protocol error in `MCPServerError` with a message of the form `"Failed to list tools: <original message>"`.
+
+### Example
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+
+describe('tools', () => {
+  let client: MCPClient;
+
+  beforeEach(async () => {
+    client = new MCPClient({ logLevel: 'none' });
+    await client.start({ command: 'node', args: ['./examples/mock-server.js'] });
+  });
+
+  afterEach(async () => {
+    if (client.isConnected()) await client.stop();
+  });
+
+  it('should return at least one tool', async () => {
+    const tools = await client.listTools();
+
+    expect(tools.length).toBeGreaterThan(0);
+    expect(tools[0].name).toBeDefined();
+    expect(tools[0].inputSchema).toBeDefined();
+  });
+});
+```
+
+---
+
+## `callTool(options)`
+
+Sends a `tools/call` request to the server and returns the tool's result.
+
+```typescript
+async callTool(options: ToolCallOptions): Promise<CallToolResult>
+```
+
+### Parameters
+
+<ParamField path="options" type="ToolCallOptions" required>
+  Options for the tool invocation.
+
+  <Expandable title="properties">
+    <ParamField path="options.name" type="string" required>
+      Name of the tool to call. Must match a name returned by `listTools`.
+    </ParamField>
+
+    <ParamField path="options.arguments" type="Record<string, unknown>">
+      Key-value arguments passed to the tool. Defaults to an empty object if omitted.
+    </ParamField>
+
+    <ParamField path="options.timeout" type="number">
+      Per-call timeout in milliseconds. Overrides the client-level `timeout` option for this invocation only.
+    </ParamField>
+
+    <ParamField path="options.retries" type="number">
+      Per-call retry count. Overrides the client-level `retries` option for this invocation only.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Return value
+
+<ResponseField name="" type="Promise<CallToolResult>">
+  Resolves with a `CallToolResult` object from `@modelcontextprotocol/sdk/types.js`.
+
+  <Expandable title="CallToolResult properties">
+    <ResponseField name="content" type="array">
+      Array of content items produced by the tool. Each item has a `type` field (`'text'`, `'image'`, or `'resource'`) and type-specific fields such as `text` for text content.
+    </ResponseField>
+    <ResponseField name="isError" type="boolean">
+      When `true`, the server treated the call as an error but still returned content describing it. This is a protocol-level error flag; the method itself does not throw in this case.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Errors
+
+Throws `MCPNotStartedError` if called before `start`. Wraps transport and protocol failures in `MCPServerError` with a message of the form `"Failed to call tool <name>: <original message>"`.
+
+<Note>
+  A non-zero `isError` in the result is distinct from a thrown `MCPServerError`. The MCP protocol allows servers to return structured error content without rejecting the request at the transport level.
+</Note>
+
+### Example
+
+```typescript
+it('should call the echo tool and return text content', async () => {
+  const result = await client.callTool({
+    name: 'echo',
+    arguments: { message: 'hello world' },
+  });
+
+  expect(result.content).toBeDefined();
+  expect(result.content[0].type).toBe('text');
+  expect((result.content[0] as { type: 'text'; text: string }).text).toContain('hello world');
+});
+
+it('should respect per-call timeout', async () => {
+  const result = await client.callTool({
+    name: 'slow-tool',
+    arguments: {},
+    timeout: 60000, // override to 60 s for this call only
+  });
+
+  expect(result.content).toBeDefined();
+});
+
+it('should throw on unknown tool', async () => {
+  await expect(
+    client.callTool({ name: 'does-not-exist', arguments: {} })
+  ).rejects.toThrow();
+});
+```
+
+---
+
+<Tip>
+  When testing a tool that performs non-deterministic work (for example, one that calls an external API), use `retries` and `timeout` per-call options rather than increasing the client-level defaults. This keeps most tests fast while allowing flaky operations to recover.
+</Tip>

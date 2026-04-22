@@ -1,0 +1,588 @@
+---
+title: "Test helpers and custom Jest matchers reference"
+description: "API reference for every function in helpers.ts and all four custom Jest matchers in matchers.ts — parameters, return types, registration, and examples."
+keywords: ["mcp tester", "test helpers", "jest matchers", "createtestclient", "createtestsuite", "tohavtool", "tohaveresource", "tohaveprompt", "tohavetoolwithschema"]
+---
+
+MCP Tester ships two utility modules alongside the main client: `helpers.ts` provides functions that eliminate boilerplate in `beforeEach`/`afterEach` hooks, and `matchers.ts` provides four custom Jest matchers that produce precise failure messages. Both modules are in `src/__tests__/` and are intended for use inside your test files. This page documents every exported symbol — parameters, return types, and working examples.
+
+## helpers.ts
+
+### Constants
+
+#### DEFAULT_TEST_CLIENT_OPTIONS
+
+A pre-built `MCPClientOptions` object used by `createTestClient` as its base. Importing it directly lets you inspect or spread the defaults without calling a function.
+
+```typescript
+import { DEFAULT_TEST_CLIENT_OPTIONS } from './helpers.js';
+
+// { name: 'test-client', version: '1.0.0', timeout: 30000, logLevel: 'error' }
+console.log(DEFAULT_TEST_CLIENT_OPTIONS);
+```
+
+#### DEFAULT_TEST_SERVER_CONFIG
+
+A pre-built `MCPServerConfig` that points to the compiled mock server fixture at `./dist/__tests__/fixtures/mock-server.js`. Useful as a starting point when you need the standard mock server without customisation.
+
+```typescript
+import { DEFAULT_TEST_SERVER_CONFIG } from './helpers.js';
+
+// { command: 'node', args: ['./dist/__tests__/fixtures/mock-server.js'], env: { NODE_ENV: 'test' } }
+console.log(DEFAULT_TEST_SERVER_CONFIG);
+```
+
+---
+
+### createTestClient
+
+Creates an `MCPClient` pre-configured with `DEFAULT_TEST_CLIENT_OPTIONS`. Pass a partial `MCPClientOptions` to override individual fields; the rest keep their defaults.
+
+**Signature**
+
+```typescript
+function createTestClient(options?: Partial<MCPClientOptions>): MCPClient
+```
+
+**Parameters**
+
+| Parameter | Type | Description |
+|---|---|---|
+| `options` | `Partial<MCPClientOptions>` | Fields to override on top of `DEFAULT_TEST_CLIENT_OPTIONS`. |
+
+**Returns:** `MCPClient` — an unstarted client instance.
+
+**Example**
+
+```typescript
+import { createTestClient } from './helpers.js';
+
+it('should not be connected before start', () => {
+  const client = createTestClient();
+  expect(client.isConnected()).toBe(false);
+});
+
+it('should use a custom timeout', () => {
+  const client = createTestClient({ timeout: 5000 });
+  // client has logLevel: 'error' from defaults, but timeout: 5000
+});
+```
+
+---
+
+### createTestSuite
+
+Returns a `TestSuite` object containing a client, an idempotent `setup()` function that starts it, and an idempotent `teardown()` function that stops it. Both `setup()` and `teardown()` are safe to call multiple times — repeated calls after the first are no-ops.
+
+**Signature**
+
+```typescript
+interface TestSuite {
+  client: MCPClient;
+  setup: () => Promise<void>;
+  teardown: () => Promise<void>;
+}
+
+function createTestSuite(
+  serverConfig: MCPServerConfig,
+  clientOptions?: Partial<MCPClientOptions>
+): TestSuite
+```
+
+**Parameters**
+
+| Parameter | Type | Description |
+|---|---|---|
+| `serverConfig` | `MCPServerConfig` | Server command and environment passed to `client.start()`. |
+| `clientOptions` | `Partial<MCPClientOptions>` | Optional client overrides passed to `createTestClient`. |
+
+**Returns:** `TestSuite`
+
+**Example**
+
+```typescript
+import { createTestSuite, createMockServerConfig } from './helpers.js';
+
+describe('resource listing', () => {
+  const suite = createTestSuite(createMockServerConfig());
+
+  beforeEach(async () => {
+    await suite.setup();
+  });
+
+  afterEach(async () => {
+    await suite.teardown();
+  });
+
+  it('should list resources', async () => {
+    const resources = await suite.client.listResources();
+    expect(resources.length).toBeGreaterThan(0);
+  });
+});
+```
+
+---
+
+### setupTestServer
+
+Starts a client and returns it. Intended for use directly inside a `beforeEach` hook when you prefer explicit variable assignment over the `createTestSuite` pattern.
+
+**Signature**
+
+```typescript
+async function setupTestServer(
+  serverConfig: MCPServerConfig,
+  clientOptions?: Partial<MCPClientOptions>
+): Promise<MCPClient>
+```
+
+**Parameters**
+
+| Parameter | Type | Description |
+|---|---|---|
+| `serverConfig` | `MCPServerConfig` | Configuration passed to `client.start()`. |
+| `clientOptions` | `Partial<MCPClientOptions>` | Optional client overrides. |
+
+**Returns:** `Promise<MCPClient>` — a started, connected client.
+
+**Example**
+
+```typescript
+import { setupTestServer, teardownTestServer, createMockServerConfig } from './helpers.js';
+
+describe('tool calls', () => {
+  let client: MCPClient;
+
+  beforeEach(async () => {
+    client = await setupTestServer(createMockServerConfig());
+  });
+
+  afterEach(async () => {
+    await teardownTestServer(client);
+  });
+
+  it('should call the echo tool', async () => {
+    const result = await client.callTool({ name: 'echo', arguments: { message: 'hi' } });
+    expect(result.content[0].text).toBe('Echo: hi');
+  });
+});
+```
+
+---
+
+### teardownTestServer
+
+Stops a client if it is currently connected. Safe to call on a client that has already been stopped or never started.
+
+**Signature**
+
+```typescript
+async function teardownTestServer(client: MCPClient): Promise<void>
+```
+
+**Parameters**
+
+| Parameter | Type | Description |
+|---|---|---|
+| `client` | `MCPClient` | The client to stop. |
+
+**Returns:** `Promise<void>`
+
+---
+
+### createMockServerConfig
+
+Returns an `MCPServerConfig` that runs the compiled mock server fixture with `NODE_ENV=test`. Pass a custom `args` array to target a different script.
+
+**Signature**
+
+```typescript
+function createMockServerConfig(
+  args: string[] = ['./dist/__tests__/fixtures/mock-server.js']
+): MCPServerConfig
+```
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `args` | `string[]` | `['./dist/__tests__/fixtures/mock-server.js']` | Arguments passed to the `node` command. |
+
+**Returns:** `MCPServerConfig`
+
+**Example**
+
+```typescript
+import { createMockServerConfig } from './helpers.js';
+
+// Default mock server
+const config = createMockServerConfig();
+
+// Custom server script
+const customConfig = createMockServerConfig(['./dist/my-server.js', '--port', '9000']);
+```
+
+---
+
+### waitForClientState
+
+Polls `client.isConnected()` every 100 ms until it matches `isConnected` or the timeout elapses. Resolves when the expected state is reached; rejects with a descriptive error if the timeout expires first.
+
+**Signature**
+
+```typescript
+function waitForClientState(
+  client: MCPClient,
+  isConnected: boolean,
+  timeout: number = 5000
+): Promise<void>
+```
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `client` | `MCPClient` | — | The client to observe. |
+| `isConnected` | `boolean` | — | `true` to wait for connection; `false` to wait for disconnection. |
+| `timeout` | `number` | `5000` | Maximum wait time in milliseconds. |
+
+**Returns:** `Promise<void>`
+
+**Example**
+
+```typescript
+import { waitForClientState } from './helpers.js';
+
+// Wait up to 3 seconds for the client to disconnect after an error
+await waitForClientState(client, false, 3000);
+expect(client.isConnected()).toBe(false);
+```
+
+---
+
+### runWithTimeout
+
+Races an async function against a timeout. If the function does not resolve within `timeout` milliseconds, the returned promise rejects with `'Test timed out after <timeout>ms'`.
+
+**Signature**
+
+```typescript
+async function runWithTimeout<T>(
+  fn: () => Promise<T>,
+  timeout: number = 10000
+): Promise<T>
+```
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `fn` | `() => Promise<T>` | — | The async function to run. |
+| `timeout` | `number` | `10000` | Maximum allowed time in milliseconds. |
+
+**Returns:** `Promise<T>` — resolves with the function's result or rejects on timeout.
+
+**Example**
+
+```typescript
+import { runWithTimeout } from './helpers.js';
+
+const result = await runWithTimeout(
+  () => client.callTool({ name: 'slow-tool', arguments: {} }),
+  5000
+);
+expect(result.content).toBeDefined();
+```
+
+---
+
+### retryUntil
+
+Retries an async function up to `maxAttempts` times with a fixed `delay` between each attempt. Returns the first successful result. If all attempts fail, re-throws the last error.
+
+**Signature**
+
+```typescript
+async function retryUntil<T>(
+  fn: () => Promise<T>,
+  maxAttempts: number = 3,
+  delay: number = 1000
+): Promise<T>
+```
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `fn` | `() => Promise<T>` | — | The async function to retry. |
+| `maxAttempts` | `number` | `3` | Total number of attempts (not additional retries). |
+| `delay` | `number` | `1000` | Fixed delay in milliseconds between attempts. |
+
+**Returns:** `Promise<T>`
+
+**Example**
+
+```typescript
+import { retryUntil } from './helpers.js';
+
+// Retry up to 5 times with 500 ms between each attempt
+const tools = await retryUntil(
+  () => client.listTools(),
+  5,
+  500
+);
+expect(tools.length).toBeGreaterThan(0);
+```
+
+---
+
+### callTool
+
+A thin wrapper around `client.callTool()` that defaults `arguments` to an empty object, saving a few characters of repetition in tests that call many tools.
+
+**Signature**
+
+```typescript
+async function callTool(
+  client: MCPClient,
+  toolName: string,
+  args: Record<string, unknown> = {}
+): Promise<CallToolResult>
+```
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `client` | `MCPClient` | — | A started `MCPClient` instance. |
+| `toolName` | `string` | — | Name of the tool to call. |
+| `args` | `Record<string, unknown>` | `{}` | Arguments passed as the tool's input. |
+
+**Returns:** `Promise<CallToolResult>`
+
+**Example**
+
+```typescript
+import { callTool } from './helpers.js';
+
+const result = await callTool(client, 'echo', { message: 'hello' });
+expect(result.content[0].text).toBe('Echo: hello');
+
+// No args needed — defaults to {}
+const info = await callTool(client, 'server-info');
+```
+
+---
+
+### validateToolResult
+
+Checks that a value looks like a valid tool result — it must be a non-null object with a `content` property that is an array. Returns a `{ valid, error? }` object rather than throwing, so you can use it in assertions or conditional logic.
+
+**Signature**
+
+```typescript
+function validateToolResult(result: unknown): { valid: boolean; error?: string }
+```
+
+**Parameters**
+
+| Parameter | Type | Description |
+|---|---|---|
+| `result` | `unknown` | Any value to validate as a tool result. |
+
+**Returns:** `{ valid: boolean; error?: string }` — `valid` is `true` when the result passes all checks; `error` describes the first failing check.
+
+**Example**
+
+```typescript
+import { validateToolResult } from './helpers.js';
+
+const result = await client.callTool({ name: 'echo', arguments: { message: 'test' } });
+const validation = validateToolResult(result);
+
+expect(validation.valid).toBe(true);
+
+// On failure:
+const badValidation = validateToolResult(null);
+// { valid: false, error: 'Result is null or undefined' }
+```
+
+---
+
+## matchers.ts
+
+The matchers module exports four custom Jest matchers and a convenience `setupCustomMatchers` function. The matchers are automatically registered when the module is imported (via the `setupCustomMatchers()` call at the bottom of `matchers.ts`), but you can also register them selectively with `expect.extend()`.
+
+### Registering matchers
+
+<CodeGroup>
+
+```typescript Auto-registration (import side effect)
+// Importing the module registers all four matchers automatically
+import './matchers.js';
+
+// Matchers are now available on expect()
+```
+
+```typescript Selective registration with expect.extend()
+import {
+  toHaveTool,
+  toHaveResource,
+  toHavePrompt,
+  toHaveToolWithSchema,
+} from './matchers.js';
+
+// Register only the matchers you need
+expect.extend({ toHaveTool, toHaveResource });
+```
+
+</CodeGroup>
+
+### The @ts-expect-error pattern
+
+The custom matchers are registered at runtime via `expect.extend()`. TypeScript does not know about them at compile time, so calling them without a suppression directive produces a type error. The correct suppression is `@ts-expect-error`, not `@ts-ignore`, because ESLint enforces the stricter form and it will flag the comment if the error is ever resolved upstream.
+
+```typescript
+const tools = await client.listTools();
+
+// @ts-expect-error - Custom matcher not in Jest's static types
+expect(tools).toHaveTool('echo');
+```
+
+<Note>
+  If you are using a Jest setup file (e.g., `jest.setup.ts`), you can register the matchers there and declare them in a type declaration file to avoid needing `@ts-expect-error` at each call site. The declaration already exists in `matchers.ts` inside the global `jest` namespace — importing it in a `.d.ts` referenced by your `tsconfig.json` is sufficient.
+</Note>
+
+---
+
+### toHaveTool
+
+Checks whether an array of `Tool` objects contains a tool with the given `name`.
+
+**Signature**
+
+```typescript
+toHaveTool(received: Tool[], toolName: string): jest.CustomMatcherResult
+```
+
+**Failure message (positive):** `Expected tools to have "<toolName>", found: <comma-separated names>`
+
+**Failure message (negated):** `Expected tools to NOT have "<toolName>"`
+
+**Example**
+
+```typescript
+it('should expose the echo tool', async () => {
+  const tools = await client.listTools();
+  // @ts-expect-error - Custom matcher not in Jest's static types
+  expect(tools).toHaveTool('echo');
+});
+
+it('should not expose an internal tool', async () => {
+  const tools = await client.listTools();
+  // @ts-expect-error - Custom matcher not in Jest's static types
+  expect(tools).not.toHaveTool('__internal_debug');
+});
+```
+
+---
+
+### toHaveResource
+
+Checks whether an array of `Resource` objects contains a resource with the given `uri`.
+
+**Signature**
+
+```typescript
+toHaveResource(received: Resource[], uri: string): jest.CustomMatcherResult
+```
+
+**Failure message (positive):** `Expected resources to have "<uri>", found: <comma-separated URIs>`
+
+**Failure message (negated):** `Expected resources to NOT have "<uri>"`
+
+**Example**
+
+```typescript
+it('should expose the settings resource', async () => {
+  const resources = await client.listResources();
+  // @ts-expect-error - Custom matcher not in Jest's static types
+  expect(resources).toHaveResource('config://settings');
+});
+```
+
+---
+
+### toHavePrompt
+
+Checks whether an array of `Prompt` objects contains a prompt with the given `name`.
+
+**Signature**
+
+```typescript
+toHavePrompt(received: Prompt[], promptName: string): jest.CustomMatcherResult
+```
+
+**Failure message (positive):** `Expected prompts to have "<promptName>", found: <comma-separated names>`
+
+**Failure message (negated):** `Expected prompts to NOT have "<promptName>"`
+
+**Example**
+
+```typescript
+it('should expose the greet prompt', async () => {
+  const prompts = await client.listPrompts();
+  // @ts-expect-error - Custom matcher not in Jest's static types
+  expect(prompts).toHavePrompt('greet');
+});
+```
+
+---
+
+### toHaveToolWithSchema
+
+Checks whether an array of `Tool` objects contains a tool with the given `name` **and** that tool has a non-null `inputSchema` property. Fails if the tool does not exist at all, and produces a different message if the tool exists but has no schema.
+
+**Signature**
+
+```typescript
+toHaveToolWithSchema(received: Tool[], toolName: string): jest.CustomMatcherResult
+```
+
+**Failure message (tool not found):** `Expected tools to have "<toolName>"`
+
+**Failure message (tool found, no schema):** `Expected tool "<toolName>" to have input schema`
+
+**Failure message (negated):** `Expected tool "<toolName>" to NOT have input schema`
+
+**Example**
+
+```typescript
+it('should expose an input schema on the add tool', async () => {
+  const tools = await client.listTools();
+  // @ts-expect-error - Custom matcher not in Jest's static types
+  expect(tools).toHaveToolWithSchema('add');
+});
+```
+
+---
+
+### setupCustomMatchers
+
+Convenience function that calls `expect.extend()` with all four matchers at once. It is called automatically when the module is imported, so you only need to call it manually in a Jest setup file if you are importing the matchers file from a context where the auto-registration side effect is not desirable.
+
+**Signature**
+
+```typescript
+function setupCustomMatchers(): void
+```
+
+**Example**
+
+```typescript
+// jest.setup.ts
+import { setupCustomMatchers } from './__tests__/matchers.js';
+
+setupCustomMatchers();
+// All four matchers are now registered globally for every test file
+```

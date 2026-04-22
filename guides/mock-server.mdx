@@ -1,0 +1,297 @@
+---
+title: "Unit testing with MockMCPServer"
+description: "Use MCP Tester's built-in MockMCPServer for fast, deterministic unit tests that need no external server process or stdio transport."
+keywords: ["mcp tester", "mock server", "unit testing", "MockMCPServer", "fixtures"]
+---
+
+MCP Tester ships a `MockMCPServer` class in `src/__tests__/fixtures/mock-server.ts` that lets you test your tool invocation logic, resource parsing, and prompt rendering without spawning an external process. Because there is no stdio transport, no child process, and no network involved, tests that use `MockMCPServer` start instantly and run predictably — making it the right choice for unit tests and for validating specific request/response contracts in isolation.
+
+## When to use MockMCPServer vs. a real server
+
+<Tabs>
+  <Tab title="Use MockMCPServer when...">
+    - You want to unit-test how your code processes tool results, resource content, or prompt messages
+    - You need deterministic responses that do not depend on a running server
+    - Tests must run without Node.js spawning any child processes (e.g., in constrained CI environments)
+    - You are testing edge cases like unknown tools, malformed resources, or prompt error paths
+    - Speed is critical and you want each test to complete in milliseconds
+  </Tab>
+  <Tab title="Use a real server when...">
+    - You are writing integration tests that verify the full stdio transport path
+    - You need to confirm that your actual server binary handles requests correctly
+    - You want to catch serialization bugs or protocol-level issues
+    - You are testing startup, shutdown, or reconnection behavior
+    - See `real-server.test.ts` for these patterns
+  </Tab>
+</Tabs>
+
+## Importing and instantiating MockMCPServer
+
+`MockMCPServer` is a plain TypeScript class. Import it directly and create a new instance in `beforeEach`. No async setup is needed — the constructor registers the default tools, resources, and prompts synchronously.
+
+```typescript
+import { MockMCPServer } from './fixtures/mock-server.js';
+import { describe, it, expect, beforeEach } from '@jest/globals';
+
+describe('My feature', () => {
+  let mockServer: MockMCPServer;
+
+  beforeEach(() => {
+    mockServer = new MockMCPServer();
+  });
+
+  it('should handle a tool call', async () => {
+    const result = await mockServer.handleToolCall('echo', { message: 'hello' });
+    expect(result.content[0].text).toBe('Echo: hello');
+  });
+});
+```
+
+<Note>
+  Because `MockMCPServer` does not manage a process, there is no `stop()` call needed and no `afterEach` teardown required — unless you are also using a real `MCPClient` alongside it.
+</Note>
+
+## Using handleToolCall
+
+`handleToolCall(name, args)` simulates calling a tool by name with the given arguments. It returns the same `{ content: [...] }` shape that the MCP protocol returns over the wire.
+
+```typescript
+it('should echo a message', async () => {
+  const result = await mockServer.handleToolCall('echo', { message: 'test' });
+  expect(result.content[0].text).toBe('Echo: test');
+});
+
+it('should add two numbers', async () => {
+  const result = await mockServer.handleToolCall('add', { a: 5, b: 3 });
+  expect(result.content[0].text).toBe('5 + 3 = 8');
+});
+
+it('should wait for the specified delay', async () => {
+  const start = Date.now();
+  await mockServer.handleToolCall('delay', { ms: 100 });
+  expect(Date.now() - start).toBeGreaterThanOrEqual(100);
+});
+
+it('should throw for an unknown tool', async () => {
+  await expect(
+    mockServer.handleToolCall('unknown', {})
+  ).rejects.toThrow('Unknown tool');
+});
+```
+
+The `error_tool` built-in throws with whatever message you pass in the `message` argument — useful for testing how your code handles tool-level errors:
+
+```typescript
+it('should propagate tool errors', async () => {
+  await expect(
+    mockServer.handleToolCall('error_tool', { message: 'intentional error' })
+  ).rejects.toThrow('intentional error');
+});
+```
+
+## Using handleResourceRead
+
+`handleResourceRead(uri)` returns a `{ contents: [...] }` object whose entries match the MCP `ReadResourceResult` shape.
+
+```typescript
+it('should read a plain text resource', async () => {
+  const result = await mockServer.handleResourceRead('text://example');
+
+  expect(result.contents).toBeDefined();
+  expect(result.contents[0].text).toContain('example content');
+});
+
+it('should read a JSON configuration resource', async () => {
+  const result = await mockServer.handleResourceRead('config://settings');
+
+  const content = result.contents[0];
+  const parsed = JSON.parse(content.text as string);
+
+  expect(parsed).toHaveProperty('setting1');
+  expect(parsed).toHaveProperty('setting2');
+});
+
+it('should throw for an unknown resource URI', async () => {
+  await expect(
+    mockServer.handleResourceRead('unknown://resource')
+  ).rejects.toThrow('Unknown resource');
+});
+```
+
+## Using handlePromptGet
+
+`handlePromptGet(name, args)` returns a `{ messages: [...] }` object that matches the MCP `GetPromptResult` shape. The `args` parameter is a `Record<string, string>`.
+
+```typescript
+it('should generate a greeting prompt', async () => {
+  const result = await mockServer.handlePromptGet('greet', { name: 'Alice' });
+
+  expect(result.messages).toBeDefined();
+  expect(result.messages[0].content.text).toContain('Alice');
+});
+
+it('should generate a summarize prompt with the provided text', async () => {
+  const result = await mockServer.handlePromptGet('summarize', { text: 'This is test text' });
+
+  expect(result.messages[0].content.text).toContain('This is test text');
+});
+
+it('should throw for an unknown prompt name', async () => {
+  await expect(
+    mockServer.handlePromptGet('unknown_prompt', {})
+  ).rejects.toThrow('Unknown prompt');
+});
+```
+
+## Available default tools, resources, and prompts
+
+`MockMCPServer` registers the following items on construction:
+
+### Default tools
+
+| Name | Description | Required arguments |
+|---|---|---|
+| `echo` | Returns `"Echo: <message>"` | `message: string` |
+| `add` | Returns `"<a> + <b> = <result>"` | `a: number`, `b: number` |
+| `delay` | Waits for the specified duration, then returns a confirmation | `ms: number` |
+| `error_tool` | Always throws with the provided message | `message: string` |
+
+### Default resources
+
+| URI | MIME type | Content |
+|---|---|---|
+| `text://example` | `text/plain` | `"This is example content from the resource."` |
+| `config://settings` | `application/json` | `{ "setting1": "value1", "setting2": "value2" }` |
+
+### Default prompts
+
+| Name | Description | Required arguments |
+|---|---|---|
+| `greet` | Greets the named person | `name: string` |
+| `summarize` | Asks for a summary of the provided text | `text: string` |
+
+## Listing available items
+
+Use `handleToolsList()`, `handleResourcesList()`, and `handlePromptsList()` to retrieve the full registry — these mirror the `listTools()`, `listResources()`, and `listPrompts()` calls on `MCPClient`.
+
+```typescript
+it('should list all registered tools', async () => {
+  const result = await mockServer.handleToolsList();
+
+  expect(Array.isArray(result.tools)).toBe(true);
+  expect(result.tools.length).toBeGreaterThan(0);
+
+  const tool = result.tools[0];
+  expect(tool).toHaveProperty('name');
+  expect(tool).toHaveProperty('description');
+  expect(tool).toHaveProperty('inputSchema');
+});
+
+it('should list all registered resources', async () => {
+  const result = await mockServer.handleResourcesList();
+
+  expect(Array.isArray(result.resources)).toBe(true);
+  const uris = result.resources.map((r: { uri: string }) => r.uri);
+  expect(uris).toContain('text://example');
+});
+
+it('should list all registered prompts', async () => {
+  const result = await mockServer.handlePromptsList();
+
+  expect(Array.isArray(result.prompts)).toBe(true);
+  const names = result.prompts.map((p: { name: string }) => p.name);
+  expect(names).toContain('greet');
+});
+```
+
+## Extending the mock with custom tools, resources, and prompts
+
+`MockMCPServer` exposes `addTool()`, `addResource()`, and `addPrompt()` methods that register additional items at runtime. This is useful when you want to test behavior specific to your server without modifying the default fixtures.
+
+<Steps>
+  <Step title="Add a custom tool">
+    Call `addTool()` with a tool definition. The tool becomes available to subsequent `handleToolCall()` invocations if you also register a handler, or you can verify it appears in the tools list.
+
+    ```typescript
+    mockServer.addTool({
+      name: 'custom_tool',
+      description: 'A custom tool for this test',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          value: { type: 'string' },
+        },
+        required: ['value'],
+      },
+    });
+
+    const result = await mockServer.handleToolsList();
+    const names = result.tools.map((t: { name: string }) => t.name);
+    expect(names).toContain('custom_tool');
+    ```
+  </Step>
+
+  <Step title="Add a custom resource">
+    Call `addResource()` with a resource definition. The resource will appear in `handleResourcesList()` results.
+
+    ```typescript
+    mockServer.addResource({
+      uri: 'custom://resource',
+      name: 'Custom Resource',
+      description: 'A resource specific to this test',
+      mimeType: 'text/plain',
+    });
+
+    const result = await mockServer.handleResourcesList();
+    const uris = result.resources.map((r: { uri: string }) => r.uri);
+    expect(uris).toContain('custom://resource');
+    ```
+  </Step>
+
+  <Step title="Add a custom prompt">
+    Call `addPrompt()` with a prompt definition. The prompt will appear in `handlePromptsList()` results.
+
+    ```typescript
+    mockServer.addPrompt({
+      name: 'custom_prompt',
+      description: 'A prompt specific to this test',
+      arguments: [
+        {
+          name: 'input',
+          description: 'Input value',
+          required: true,
+        },
+      ],
+    });
+
+    const result = await mockServer.handlePromptsList();
+    const names = result.prompts.map((p: { name: string }) => p.name);
+    expect(names).toContain('custom_prompt');
+    ```
+  </Step>
+</Steps>
+
+## Notification tracking
+
+`MockMCPServer` includes a lightweight notification counter. Call `sendNotification(level, message)` to record a notification, and `getNotificationCount()` to verify the count in your assertions.
+
+```typescript
+it('should track sent notifications', async () => {
+  await mockServer.sendNotification('info', 'Test message');
+  await mockServer.sendNotification('warning', 'Another message');
+
+  expect(mockServer.getNotificationCount()).toBe(2);
+});
+```
+
+<Tip>
+  Each `MockMCPServer` instance starts with a notification count of zero. Because `beforeEach` creates a fresh instance, tests never share notification state.
+</Tip>
+
+## Benefits at a glance
+
+- **No external process** — no `child_process.spawn`, no stdio, no OS-level cleanup
+- **Instant startup** — the constructor completes synchronously in microseconds
+- **Deterministic** — responses are hardcoded and do not depend on network or disk state
+- **Extensible** — add custom tools, resources, and prompts per test with three method calls
+- **Error-path coverage** — built-in `error_tool` and `Unknown resource`/`Unknown prompt` throws let you test rejection handling without mocking

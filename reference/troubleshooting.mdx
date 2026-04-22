@@ -1,0 +1,238 @@
+---
+title: "Troubleshooting common MCP Tester issues"
+description: "Fix common MCP Tester problems: client lifecycle errors, timeouts, server startup failures, TypeScript build issues, CI flakiness, and low coverage."
+keywords: ["mcp tester", "troubleshooting", "debug", "timeout", "client not started", "module not found", "sigsegv", "worker crash", "ci", "coverage"]
+---
+
+Most issues encountered when testing MCP servers fall into one of a small number of categories: a client lifecycle mistake, an environment difference between local and CI, or a Node.js or TypeScript configuration gap. The accordion items below describe each problem in plain terms, explain what causes it, and give you a concrete fix.
+
+<AccordionGroup>
+  <Accordion title='"Client not started" error when calling a method'>
+    **Symptom:** Calling `listTools()`, `callTool()`, or any other method throws `MCPNotStartedError` with the message `'Client not started. Call start() before using client methods.'`
+
+    **Cause:** `MCPClient` methods check that `this.client` is not `null` before doing any work. Until `start()` resolves successfully, the internal client is `null`.
+
+    **Fix:** Always `await client.start(config)` before calling any other method. In Jest tests, put `start()` inside `beforeEach`, not at module level.
+
+    ```typescript
+    // Wrong — listTools() runs before start() resolves
+    const client = new MCPClient();
+    const tools = await client.listTools(); // throws MCPNotStartedError
+
+    // Correct
+    const client = new MCPClient();
+    await client.start({ command: 'node', args: ['./server.js'] });
+    const tools = await client.listTools();
+    ```
+
+    In a Jest suite:
+
+    ```typescript
+    describe('My server', () => {
+      let client: MCPClient;
+
+      beforeEach(async () => {
+        client = new MCPClient();
+        await client.start({ command: 'node', args: ['./server.js'] });
+      });
+
+      afterEach(async () => {
+        if (client.isConnected()) {
+          await client.stop();
+        }
+      });
+    });
+    ```
+  </Accordion>
+
+  <Accordion title="Timeout errors on tool calls or resource reads">
+    **Symptom:** Calls fail with a timeout-related error before the server responds.
+
+    **Cause:** The global `timeout` in `MCPClientOptions` defaults to 30 000 ms. If your server performs long-running work — database queries, network calls, file generation — it may not finish within that window. CI environments can also be slower than local machines, hitting timeouts that never appear in development.
+
+    **Fix:** Increase the timeout globally in the constructor, or increase it per call using `ToolCallOptions.timeout`.
+
+    ```typescript
+    // Global timeout for all requests
+    const client = new MCPClient({ timeout: 60000 });
+
+    // Per-call timeout for a single slow operation
+    const result = await client.callTool({
+      name: 'generate-report',
+      arguments: { format: 'pdf' },
+      timeout: 120000, // 2 minutes for this call only
+    });
+    ```
+
+    <Tip>
+      Set the global timeout conservatively (a value that covers your slowest expected operation) and reserve the per-call override for outliers. Avoid setting very long global timeouts because they make failing tests slow to report.
+    </Tip>
+  </Accordion>
+
+  <Accordion title="Server process fails to start">
+    **Symptom:** `client.start()` rejects, or the test times out waiting for a connection. The error message often contains `ENOENT` (no such file or directory) or a non-zero exit code from the server process.
+
+    **Cause:** The `command` or `args` path in `MCPServerConfig` does not resolve to an executable file. Common causes: the `dist/` directory has not been built yet, the path is relative to the wrong working directory, or the server script has a startup error that causes it to exit immediately.
+
+    **Fix:**
+
+    1. Verify the server file exists at the path you specified:
+
+    ```bash
+    ls -la ./dist/my-server.js
+    ```
+
+    2. Run the server directly to check for immediate startup errors:
+
+    ```bash
+    node ./dist/my-server.js
+    ```
+
+    3. Build the project if `dist/` is missing:
+
+    ```bash
+    npm run build
+    ```
+
+    4. Use an absolute path in `MCPServerConfig` when the working directory is ambiguous:
+
+    ```typescript
+    import { resolve } from 'path';
+
+    await client.start({
+      command: 'node',
+      args: [resolve(__dirname, '../../dist/server.js')],
+    });
+    ```
+  </Accordion>
+
+  <Accordion title="TypeScript build errors after a clean checkout or dependency update">
+    **Symptom:** `npm run build` fails with type errors or `Cannot find module` diagnostics that were not present previously.
+
+    **Cause:** Stale compiled output in `dist/` can conflict with newly compiled files after a TypeScript upgrade or a dependency change. TypeScript's incremental compilation may also cache state that becomes invalid after switching branches.
+
+    **Fix:** Remove the build output and rebuild from scratch:
+
+    ```bash
+    rm -rf dist/
+    npm run build
+    ```
+
+    If errors persist after a clean build, check that your Node.js version is >=18 and that `npm install` completed without errors:
+
+    ```bash
+    node --version   # must be >= 18
+    npm install
+    npm run build
+    ```
+  </Accordion>
+
+  <Accordion title="Tests pass locally but fail in CI">
+    **Symptom:** The test suite is green on your machine but fails on GitHub Actions, CircleCI, or another CI provider — often with timeout errors, connection failures, or missing environment variables.
+
+    **Cause:** The most common causes are a Node.js version mismatch, missing environment variables that the server reads at startup, or a path that resolves differently in CI because the working directory is different.
+
+    **Fix:**
+
+    1. Pin the Node.js version in your CI workflow to match your local version:
+
+    ```yaml
+    # GitHub Actions
+    - uses: actions/setup-node@v3
+      with:
+        node-version: '20'
+    ```
+
+    2. Pass environment variables your server needs explicitly in the CI job:
+
+    ```yaml
+    - name: Run tests
+      env:
+        DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        API_KEY: ${{ secrets.API_KEY }}
+      run: npm test
+    ```
+
+    3. In `MCPServerConfig.env`, always pass the variables your server reads so they are available in any environment:
+
+    ```typescript
+    await client.start({
+      command: 'node',
+      args: ['./dist/server.js'],
+      env: {
+        NODE_ENV: 'test',
+        DATABASE_URL: process.env.DATABASE_URL,
+      },
+    });
+    ```
+  </Accordion>
+
+  <Accordion title='"Module not found" or "Cannot find module" at import time'>
+    **Symptom:** Node.js throws `ERR_MODULE_NOT_FOUND` when running tests or examples. The error typically references a path that ends without `.js`.
+
+    **Cause:** This project uses ES modules (`"type": "module"` in `package.json` and `"module": "ES2022"` in `tsconfig.json`). ESM requires explicit `.js` extensions on all relative imports, even when importing a `.ts` source file — TypeScript resolves the `.ts` file at compile time, but Node.js resolves the `.js` file at runtime.
+
+    **Fix:** Add `.js` to every relative import:
+
+    ```typescript
+    // Wrong — will fail at runtime in ESM
+    import { MCPClient } from './client/MCPClient';
+    import { toHaveTool } from './matchers';
+
+    // Correct — .js extension required
+    import { MCPClient } from './client/MCPClient.js';
+    import { toHaveTool } from './matchers.js';
+    ```
+
+    Jest handles this via the `moduleNameMapper` in `jest.config.js`, which strips `.js` extensions for the test runner. You do not need to change that configuration — just ensure your source imports always include the extension.
+  </Accordion>
+
+  <Accordion title="Worker process crashes with SIGSEGV during test runs">
+    **Symptom:** Jest reports `A worker process has quit unexpectedly! Most likely due to a segmentation fault.` Tests that pass individually fail when the whole suite runs.
+
+    **Cause:** Running multiple Jest workers in parallel while each spawns its own server process via `StdioClientTransport` can exhaust file descriptors or cause race conditions in the Node.js child process management layer, resulting in SIGSEGV crashes in worker processes.
+
+    **Fix:** Restrict Jest to a single worker. In `jest.config.js`:
+
+    ```javascript
+    export default {
+      maxWorkers: 1,
+      // ... rest of your configuration
+    };
+    ```
+
+    This runs all tests serially in a single worker process, which eliminates the crash. Test execution time increases, but correctness is guaranteed. The project's own `jest.config.js` already sets `maxWorkers: 1` for this reason.
+
+    <Warning>
+      Do not remove the `maxWorkers: 1` setting to speed up tests. Parallel workers reliably crash when each one spawns stdio server processes on the same machine.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="Coverage falls below the required threshold">
+    **Symptom:** `npm run test:coverage` exits with a non-zero code and reports that branches, functions, lines, or statements are below the configured threshold. The CI job fails on the coverage step.
+
+    **Cause:** New code was added without corresponding tests, or existing tests were removed. The Jest coverage thresholds in `jest.config.js` enforce a minimum of 80% across all four metrics.
+
+    **Fix:**
+
+    1. Run the coverage report locally to see which files and lines are uncovered:
+
+    ```bash
+    npm run test:coverage
+    open coverage/lcov-report/index.html
+    ```
+
+    2. Add tests for the uncovered paths. Focus on branches (if/else, ternary, try/catch) because branch coverage is typically the hardest to reach.
+
+    3. If a code path is intentionally untestable (dead code, platform-specific guard), consider removing it rather than leaving it uncovered.
+
+    ```bash
+    # After adding tests, verify coverage passes
+    npm run test:coverage
+    ```
+
+    <Tip>
+      Run `npm run test:coverage -- --collectCoverageFrom="src/utils/errors.ts"` to focus coverage reporting on a single file while you write targeted tests.
+    </Tip>
+  </Accordion>
+</AccordionGroup>

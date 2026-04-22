@@ -1,0 +1,132 @@
+---
+title: 'MCPClient prompts API — listPrompts and getPrompt'
+description: 'Reference for listPrompts and getPrompt on MCPClient: signatures, Prompt object fields, GetPromptResult structure, argument handling, and Jest examples.'
+---
+
+Prompts are named message templates that an MCP server exposes for reuse. `MCPClient` provides `listPrompts` to discover available templates and `getPrompt` to render a specific template, optionally supplying values for its declared arguments. Both methods require an active connection.
+
+---
+
+## `listPrompts()`
+
+Sends a `prompts/list` request to the server and returns all available prompt templates.
+
+```typescript
+async listPrompts(): Promise<Prompt[]>
+```
+
+### Return value
+
+<ResponseField name="" type="Promise<Prompt[]>">
+  Resolves with an array of `Prompt` objects from `@modelcontextprotocol/sdk/types.js`. Returns an empty array if the server exposes no prompts.
+
+  <Expandable title="Prompt properties">
+    <ResponseField name="name" type="string">
+      Unique identifier for the prompt. Pass this value to `getPrompt` to render it.
+    </ResponseField>
+    <ResponseField name="description" type="string">
+      Optional human-readable description of what the prompt produces.
+    </ResponseField>
+    <ResponseField name="arguments" type="array">
+      Optional array of argument descriptors. Each descriptor has a `name` (string), an optional `description` (string), and an optional `required` (boolean) flag.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Errors
+
+Throws `MCPNotStartedError` if called before `start`. Wraps any server-side or protocol error in `MCPServerError` with a message of the form `"Failed to list prompts: <original message>"`.
+
+### Example
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+
+describe('prompts', () => {
+  let client: MCPClient;
+
+  beforeEach(async () => {
+    client = new MCPClient({ logLevel: 'none' });
+    await client.start({ command: 'node', args: ['./examples/mock-server.js'] });
+  });
+
+  afterEach(async () => {
+    if (client.isConnected()) await client.stop();
+  });
+
+  it('should list prompts with names', async () => {
+    const prompts = await client.listPrompts();
+
+    expect(prompts.length).toBeGreaterThan(0);
+    expect(prompts[0].name).toBeDefined();
+  });
+});
+```
+
+---
+
+## `getPrompt(name, args?)`
+
+Sends a `prompts/get` request to the server and returns the rendered prompt messages.
+
+```typescript
+async getPrompt(name: string, args?: Record<string, string>): Promise<GetPromptResult>
+```
+
+### Parameters
+
+<ParamField path="name" type="string" required>
+  Name of the prompt to retrieve. Must match a `name` returned by `listPrompts`.
+</ParamField>
+
+<ParamField path="args" type="Record<string, string>">
+  Optional key-value map of argument values. Keys must match the `name` fields of the prompt's declared `arguments`. Omit if the prompt takes no arguments or to use the server's defaults.
+</ParamField>
+
+### Return value
+
+<ResponseField name="" type="Promise<GetPromptResult>">
+  Resolves with a `GetPromptResult` object from `@modelcontextprotocol/sdk/types.js`.
+
+  <Expandable title="GetPromptResult properties">
+    <ResponseField name="description" type="string">
+      Optional description returned by the server for this prompt rendering.
+    </ResponseField>
+    <ResponseField name="messages" type="array">
+      Array of prompt message objects. Each message has a `role` field (`'user'` or `'assistant'`) and a `content` field. The `content` object has a `type` field (`'text'`, `'image'`, or `'resource'`) and type-specific fields such as `text`.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Errors
+
+Throws `MCPNotStartedError` if called before `start`. Wraps server-side and protocol errors in `MCPServerError` with a message of the form `"Failed to get prompt <name>: <original message>"`.
+
+### Example
+
+```typescript
+it('should list then get a prompt without arguments', async () => {
+  const prompts = await client.listPrompts();
+  expect(prompts.length).toBeGreaterThan(0);
+
+  const result = await client.getPrompt(prompts[0].name);
+
+  expect(result.messages).toBeDefined();
+  expect(result.messages.length).toBeGreaterThan(0);
+});
+
+it('should render a greeting prompt with a name argument', async () => {
+  const result = await client.getPrompt('greeting', { name: 'Alice' });
+
+  expect(result.messages[0].role).toBe('user');
+  const content = result.messages[0].content as { type: 'text'; text: string };
+  expect(content.text).toContain('Alice');
+});
+```
+
+---
+
+<Note>
+  Argument values must be strings. The MCP SDK type for `args` is `Record<string, string>` — convert numbers or booleans to strings before passing them.
+</Note>

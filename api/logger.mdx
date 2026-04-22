@@ -1,0 +1,169 @@
+---
+title: 'MCPClient logger API — LogLevel, Logger, and setLogLevel'
+description: 'Reference for LogLevel, the Logger interface, ConsoleLogger, NoOpLogger, and setLogLevel on MCPClient — with guidance on choosing the right log level.'
+---
+
+`@slbdn/mcp-tester` ships a small logging system used internally by `MCPClient`. The `Logger` interface, `LogLevel` type, and the two concrete implementations (`ConsoleLogger` and `NoOpLogger`) are all exported so you can pass a custom log level at construction time, change it at runtime via `setLogLevel`, or use the classes directly in your own test utilities.
+
+## Import
+
+```typescript
+import type { Logger, LoggerOptions, LogLevel } from '@slbdn/mcp-tester';
+```
+
+The concrete classes are not re-exported from the package entry point and are therefore used only through the `MCPClient` options rather than instantiated directly in application code.
+
+---
+
+## `LogLevel`
+
+A union type representing the five supported log levels, ordered from most verbose to least.
+
+```typescript
+type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'none';
+```
+
+| Value | Numeric priority | When it produces output |
+|---|---|---|
+| `'debug'` | 0 | Everything, including raw protocol frames when `enableProtocolLogging` is `true` |
+| `'info'` | 1 | Connection events and per-method success messages |
+| `'warn'` | 2 | Non-fatal problems such as retry attempts and close errors |
+| `'error'` | 3 | Method failures and client-level errors only |
+| `'none'` | 99 | No output at all — `NoOpLogger` is used internally |
+
+---
+
+## `Logger` interface
+
+The interface implemented by `ConsoleLogger` and `NoOpLogger`. You can implement it yourself to redirect client output to a custom sink.
+
+```typescript
+interface Logger {
+  debug(...args: unknown[]): void;
+  info(...args: unknown[]): void;
+  warn(...args: unknown[]): void;
+  error(...args: unknown[]): void;
+}
+```
+
+<ResponseField name="debug" type="function">
+  Logs at the `debug` level. Called for detailed internal state, retry delays, and (when `enableProtocolLogging` is `true`) raw MCP request and response objects.
+</ResponseField>
+
+<ResponseField name="info" type="function">
+  Logs at the `info` level. Called on successful connection, disconnection, and per-method completion.
+</ResponseField>
+
+<ResponseField name="warn" type="function">
+  Logs at the `warn` level. Called for retry attempts and non-fatal errors during shutdown.
+</ResponseField>
+
+<ResponseField name="error" type="function">
+  Logs at the `error` level. Called when a method fails before throwing.
+</ResponseField>
+
+---
+
+## `LoggerOptions`
+
+Options accepted by `ConsoleLogger`.
+
+```typescript
+interface LoggerOptions {
+  level?: LogLevel;
+  prefix?: string;
+}
+```
+
+<ParamField path="level" type="LogLevel" default="'info'">
+  Minimum level to emit. Messages below this level are silently discarded.
+</ParamField>
+
+<ParamField path="prefix" type="string" default="''">
+  String prepended to every log line in the format `[prefix] LEVEL:`. `MCPClient` sets this to `'MCPClient'`.
+</ParamField>
+
+---
+
+## `ConsoleLogger`
+
+The default logger used by `MCPClient` whenever `logLevel` is not `'none'`. It writes to `console.debug`, `console.info`, `console.warn`, and `console.error` respectively.
+
+```typescript
+class ConsoleLogger implements Logger {
+  constructor(options: LoggerOptions = {})
+  debug(...args: unknown[]): void
+  info(...args: unknown[]): void
+  warn(...args: unknown[]): void
+  error(...args: unknown[]): void
+}
+```
+
+Each log line has the format:
+
+```
+[MCPClient] INFO: Successfully connected to MCP server
+```
+
+---
+
+## `NoOpLogger`
+
+A no-operation implementation used when `logLevel` is `'none'`. All methods are empty and produce no output or side effects.
+
+```typescript
+class NoOpLogger implements Logger {
+  debug(): void {}
+  info(): void {}
+  warn(): void {}
+  error(): void {}
+}
+```
+
+`NoOpLogger` is selected automatically when you pass `logLevel: 'none'` to the `MCPClient` constructor or call `setLogLevel('none')`.
+
+---
+
+## `setLogLevel(level)` on `MCPClient`
+
+Changes the active log level at runtime. Useful in tests that need verbose output during debugging but quiet output in CI.
+
+```typescript
+setLogLevel(level: LogLevel): void
+```
+
+<ParamField path="level" type="LogLevel" required>
+  The new log level. Passing `'none'` replaces the internal logger with a `NoOpLogger`; any other value replaces it with a freshly constructed `ConsoleLogger`.
+</ParamField>
+
+### Example
+
+```typescript
+import { MCPClient } from '@slbdn/mcp-tester';
+
+const client = new MCPClient({ logLevel: 'info' });
+
+await client.start({ command: 'node', args: ['./server.js'] });
+
+// Increase verbosity to debug a failing test
+client.setLogLevel('debug');
+const tools = await client.listTools();
+
+// Silence logging for the rest of the suite
+client.setLogLevel('none');
+```
+
+---
+
+## Choosing a log level
+
+| Scenario | Recommended level |
+|---|---|
+| Local development, debugging a test | `'debug'` |
+| Regular local test runs | `'info'` (default) |
+| CI pipelines that should stay clean | `'none'` |
+| Investigating specific failures in CI | `'warn'` or `'error'` |
+
+<Tip>
+  Set `logLevel: 'none'` in `beforeEach` for the whole test suite and selectively call `setLogLevel('debug')` only inside the test that is failing. This avoids polluting test output while still giving you the detail you need.
+</Tip>

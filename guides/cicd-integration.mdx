@@ -1,0 +1,455 @@
+---
+title: "CI/CD integration for MCP Tester"
+description: "Run MCP Tester in GitHub Actions, CircleCI, and Jenkins with Node.js version matrices, coverage reporting, and environment variable handling."
+keywords: ["mcp tester", "ci/cd", "github actions", "circleci", "jenkins", "codecov", "coverage"]
+---
+
+MCP Tester is built for CI/CD from the start. Its test suite runs in serial (`maxWorkers: 1`) to avoid worker process crashes, uses a stable temp directory for Jest's cache, and passes cleanly on Node.js 18, 20, and 21. This guide shows the exact workflow files used in the MCP Tester repository itself, and explains how to adapt them for CircleCI and Jenkins, configure environment variables, integrate Codecov coverage uploads, and run a version matrix.
+
+## GitHub Actions
+
+The MCP Tester repository ships a ready-to-use workflow at `.github/workflows/test.yml`. It runs three parallel jobs: a multi-version test job, a dedicated lint job, and a security audit job.
+
+<Steps>
+  <Step title="Create the workflow file">
+    Add the following file to your repository at `.github/workflows/test.yml`. It triggers on pushes and pull requests to `main` and `develop`, and runs tests across Node.js 18, 20, and 21 in parallel.
+
+    ```yaml .github/workflows/test.yml
+    name: Test MCP Server
+
+    on:
+      push:
+        branches: [main, develop]
+      pull_request:
+        branches: [main, develop]
+
+    jobs:
+      test:
+        runs-on: ubuntu-latest
+
+        strategy:
+          matrix:
+            node-version: [18, 20, 21]
+
+        steps:
+          - name: Checkout code
+            uses: actions/checkout@v3
+
+          - name: Setup Node.js ${{ matrix.node-version }}
+            uses: actions/setup-node@v3
+            with:
+              node-version: ${{ matrix.node-version }}
+              cache: 'npm'
+
+          - name: Install dependencies
+            run: npm ci
+
+          - name: Security audit
+            run: npm audit --audit-level=high
+            continue-on-error: true
+
+          - name: Check for outdated dependencies
+            run: npm outdated || true
+
+          - name: Build TypeScript
+            run: npm run build
+
+          - name: Run linter
+            run: npm run lint
+
+          - name: Check formatting
+            run: npm run format:check
+
+          - name: Run tests
+            run: npm test
+
+          - name: Run tests with coverage
+            run: npm run test:coverage
+
+          - name: Upload coverage reports
+            uses: codecov/codecov-action@v3
+            with:
+              files: ./coverage/lcov.info
+              flags: unittests
+              name: codecov-umbrella
+
+      lint:
+        runs-on: ubuntu-latest
+
+        steps:
+          - name: Checkout code
+            uses: actions/checkout@v3
+
+          - name: Setup Node.js
+            uses: actions/setup-node@v3
+            with:
+              node-version: '20'
+              cache: 'npm'
+
+          - name: Install dependencies
+            run: npm ci
+
+          - name: Run linter
+            run: npm run lint
+
+          - name: Check formatting
+            run: npm run format:check
+
+      security:
+        runs-on: ubuntu-latest
+
+        steps:
+          - name: Checkout code
+            uses: actions/checkout@v3
+
+          - name: Setup Node.js
+            uses: actions/setup-node@v3
+            with:
+              node-version: '20'
+              cache: 'npm'
+
+          - name: Install dependencies
+            run: npm ci
+
+          - name: Run security audit
+            run: npm audit --audit-level=moderate
+
+          - name: Check for vulnerabilities
+            run: npm audit --production
+    ```
+  </Step>
+
+  <Step title="Add environment variables">
+    If your MCP server requires environment variables at test time, set them in the workflow using the `env` key on the test step. Reference secrets stored in your repository's **Settings → Secrets and variables → Actions** page.
+
+    ```yaml
+    - name: Run tests
+      env:
+        NODE_ENV: test
+        API_KEY: ${{ secrets.API_KEY }}
+        MCP_SERVER_PATH: ${{ github.workspace }}/my-server.js
+      run: npm test
+    ```
+
+    In your test files, read these via `process.env`:
+
+    ```typescript
+    await client.start({
+      command: 'node',
+      args: [process.env.MCP_SERVER_PATH || './my-server.js'],
+      env: {
+        API_KEY: process.env.API_KEY,
+      },
+    });
+    ```
+  </Step>
+
+  <Step title="Configure Codecov">
+    The workflow uploads `./coverage/lcov.info` to Codecov automatically after the coverage run. To enable this in your own repository:
+
+    1. Sign in to [codecov.io](https://codecov.io) and connect your repository.
+    2. Add `CODECOV_TOKEN` to your repository secrets if your repository is private.
+    3. Optionally add a `codecov.yml` to control coverage targets:
+
+    ```yaml codecov.yml
+    coverage:
+      status:
+        project:
+          default:
+            target: 70%
+        patch:
+          default:
+            target: 70%
+    ```
+
+    MCP Tester's Jest configuration generates `lcov.info` automatically when you run `npm run test:coverage`. No additional setup is required.
+  </Step>
+</Steps>
+
+<Tip>
+  Use `npm ci` instead of `npm install` in CI. It installs exactly the versions in `package-lock.json`, fails on lockfile mismatches, and is faster in clean environments.
+</Tip>
+
+## Node.js version matrix
+
+The `strategy.matrix` block in the workflow runs the entire test job once per Node.js version listed. MCP Tester tests against 18, 20, and 21 by default:
+
+```yaml
+strategy:
+  matrix:
+    node-version: [18, 20, 21]
+```
+
+If any version fails, GitHub Actions marks that matrix leg as failed but continues the others. You can set `fail-fast: false` to force all versions to complete even when one fails:
+
+```yaml
+strategy:
+  fail-fast: false
+  matrix:
+    node-version: [18, 20, 21]
+```
+
+<Note>
+  Node.js 18.0–18.16 may hit ESM module resolution edge cases. Pin to `18.17.0` or later if you need Node.js 18 compatibility. The recommended version for production use is Node.js 20 (LTS).
+</Note>
+
+## CircleCI
+
+<Tabs>
+  <Tab title="Basic config">
+    A minimal CircleCI configuration that installs dependencies, builds, and runs the test suite on Node.js 20:
+
+    ```yaml .circleci/config.yml
+    version: 2.1
+
+    jobs:
+      test:
+        docker:
+          - image: cimg/node:20.11.0
+        steps:
+          - checkout
+          - restore_cache:
+              keys:
+                - npm-deps-{{ checksum "package-lock.json" }}
+          - run:
+              name: Install dependencies
+              command: npm ci
+          - save_cache:
+              key: npm-deps-{{ checksum "package-lock.json" }}
+              paths:
+                - node_modules
+          - run:
+              name: Build TypeScript
+              command: npm run build
+          - run:
+              name: Run linter
+              command: npm run lint
+          - run:
+              name: Run tests with coverage
+              command: npm run test:coverage
+          - store_artifacts:
+              path: coverage
+              destination: coverage
+
+    workflows:
+      version: 2
+      build-test:
+        jobs:
+          - test
+    ```
+  </Tab>
+  <Tab title="Version matrix">
+    CircleCI does not have a native matrix strategy, but you can simulate it with multiple jobs:
+
+    ```yaml .circleci/config.yml
+    version: 2.1
+
+    executors:
+      node18:
+        docker:
+          - image: cimg/node:18.17.0
+      node20:
+        docker:
+          - image: cimg/node:20.11.0
+      node21:
+        docker:
+          - image: cimg/node:21.7.0
+
+    commands:
+      test-steps:
+        steps:
+          - checkout
+          - run: npm ci
+          - run: npm run build
+          - run: npm test
+
+    jobs:
+      test-node18:
+        executor: node18
+        steps:
+          - test-steps
+      test-node20:
+        executor: node20
+        steps:
+          - test-steps
+      test-node21:
+        executor: node21
+        steps:
+          - test-steps
+
+    workflows:
+      version: 2
+      test-matrix:
+        jobs:
+          - test-node18
+          - test-node20
+          - test-node21
+    ```
+  </Tab>
+</Tabs>
+
+## Jenkins
+
+<Tabs>
+  <Tab title="Declarative pipeline">
+    A declarative Jenkins pipeline that builds and tests on the `Node.js 20.11.0` tool installation:
+
+    ```groovy Jenkinsfile
+    pipeline {
+      agent any
+
+      tools {
+        nodejs 'Node.js 20.11.0'
+      }
+
+      environment {
+        NODE_ENV = 'test'
+        CI = 'true'
+      }
+
+      stages {
+        stage('Install') {
+          steps {
+            sh 'npm ci'
+          }
+        }
+
+        stage('Build') {
+          steps {
+            sh 'npm run build'
+          }
+        }
+
+        stage('Lint') {
+          steps {
+            sh 'npm run lint'
+            sh 'npm run format:check'
+          }
+        }
+
+        stage('Test') {
+          steps {
+            sh 'npm run test:coverage'
+          }
+          post {
+            always {
+              publishHTML(target: [
+                reportDir: 'coverage/lcov-report',
+                reportFiles: 'index.html',
+                reportName: 'Coverage Report'
+              ])
+            }
+          }
+        }
+      }
+
+      post {
+        failure {
+          echo 'Tests failed. Check the coverage report for details.'
+        }
+      }
+    }
+    ```
+  </Tab>
+  <Tab title="Matrix with parallel stages">
+    Jenkins parallel stages approximate a version matrix:
+
+    ```groovy Jenkinsfile
+    pipeline {
+      agent any
+
+      stages {
+        stage('Test across Node.js versions') {
+          parallel {
+            stage('Node.js 18') {
+              agent {
+                docker { image 'node:18-alpine' }
+              }
+              steps {
+                sh 'npm ci'
+                sh 'npm run build'
+                sh 'npm test'
+              }
+            }
+
+            stage('Node.js 20') {
+              agent {
+                docker { image 'node:20-alpine' }
+              }
+              steps {
+                sh 'npm ci'
+                sh 'npm run build'
+                sh 'npm test'
+              }
+            }
+
+            stage('Node.js 21') {
+              agent {
+                docker { image 'node:21-alpine' }
+              }
+              steps {
+                sh 'npm ci'
+                sh 'npm run build'
+                sh 'npm test'
+              }
+            }
+          }
+        }
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## Environment variables reference
+
+| Variable | When to set | Description |
+|---|---|---|
+| `NODE_ENV` | Always | Set to `test` so your server and any middleware behave correctly in test mode. |
+| `CI` | Automatically set by GitHub Actions and CircleCI | Jest and other tools detect this variable and adjust output formatting. |
+| `NPM_TOKEN` | Release workflows only | npm token for `npm publish`. Store as a CI secret, never in source. |
+| `CODECOV_TOKEN` | Private repos on Codecov | Required for coverage uploads on private repositories. |
+| Custom server vars | As needed | Any variables your MCP server reads from `process.env` — pass them via the `env` key on `client.start()`. |
+
+<Warning>
+  Never commit secrets — API keys, tokens, or passwords — to your repository. Use your CI platform's secret storage (GitHub Actions Secrets, CircleCI Environment Variables, Jenkins Credentials) and reference them via environment variables in your workflow files.
+</Warning>
+
+## Coverage reporting
+
+MCP Tester's Jest configuration targets 70% coverage across branches, functions, lines, and statements. Run the coverage command locally to see a detailed report before pushing:
+
+```bash
+npm run test:coverage
+```
+
+Open the HTML report after the run completes:
+
+```bash
+open coverage/lcov-report/index.html
+```
+
+The `lcov.info` file at `./coverage/lcov.info` is what Codecov and most CI coverage integrations consume. The GitHub Actions workflow uploads it automatically via `codecov/codecov-action@v3`.
+
+<AccordionGroup>
+  <Accordion title="How do I fail the build when coverage drops below a threshold?">
+    Jest enforces coverage thresholds defined in `jest.config.js`. If any metric falls below the configured threshold, Jest exits with a non-zero code and the CI step fails. The current configuration uses 70% for all metrics. Adjust `coverageThreshold` in `jest.config.js` to change the threshold:
+
+    ```javascript jest.config.js
+    coverageThreshold: {
+      global: {
+        branches: 80,
+        functions: 80,
+        lines: 80,
+        statements: 80,
+      },
+    },
+    ```
+  </Accordion>
+  <Accordion title="Why does npm test run before npm run test:coverage in the workflow?">
+    Running `npm test` first gives fast feedback: if tests fail, the coverage step is skipped and the failure is reported immediately. Coverage collection adds overhead (typically 10–30%) so it runs as a separate step after the primary test pass.
+  </Accordion>
+  <Accordion title="How do I debug test failures that only appear in CI?">
+    The most common cause is a missing environment variable or a path that differs between local and CI environments. Add the `MCP_SERVER_PATH` environment variable to point to your server, and print it at the start of your test using `console.log(process.env.MCP_SERVER_PATH)` to confirm the value is set correctly on the CI runner.
+  </Accordion>
+</AccordionGroup>
